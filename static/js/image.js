@@ -208,17 +208,21 @@ export function recolour(d, dark, mid, light) {
 export function canvas(w, h) { const c = document.createElement('canvas'); c.width = Math.round(w); c.height = Math.round(h); return c; }
 export function clone(src) { const c = canvas(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); return c; }
 
-const MAX = 2600, PAD = 0.12, MASK = 1000;
+// The editor works on pictures up to MAX pixels; printing goes back to the file for up to PRINT_MAX.
+const MAX = 2600, PRINT_MAX = 6000, PAD = 0.12, MASK = 1000;
 
-export async function loadPicture(blob) {
+/** A picture's pixels, at most max along its longer side. `full` on the result is the size printing can use. */
+export async function loadPicture(blob, max = MAX) {
   const url = URL.createObjectURL(blob);
   try {
     const im = new Image(); im.src = url; await im.decode();
     let w = im.naturalWidth || 1200, h = im.naturalHeight || 1200;
     // SVGs have no pixels of their own, so draw them big.
-    const s = blob.type.includes('svg') ? 2000 / Math.max(w, h) : Math.min(1, MAX / Math.max(w, h));
+    const long = Math.max(w, h), svg = blob.type.includes('svg');
+    const s = svg ? (max === MAX ? 2000 : max) / long : Math.min(1, max / long), most = svg ? PRINT_MAX / long : Math.min(1, PRINT_MAX / long);
     const c = canvas(Math.max(1, w * s), Math.max(1, h * s));
     const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, c.width, c.height);
+    c.full = [Math.round(w * most), Math.round(h * most)];
     return c;
   } finally { URL.revokeObjectURL(url); }
 }
@@ -331,6 +335,49 @@ export function composeLayers({ pic: p }, { src, back, erase, out, keep, cover }
   const shape = p.escape === 'all' ? free : p.escape === 'paint' ? painted : null;
   return { backdrop: back, art, free, out: painted, edgeIn: p.cutW && p.cutIn ? outlineOf(art, p) : null, edgeOut: shape && p.cutW ? outlineOf(shape, p) : null, picW: src.width, size: [art.width, art.height] };
 }
+
+/**
+ * The same layers with full-size detail, for printing. Shapes come from the working-size layers, so what was cut
+ * out on screen is cut out the same way on paper; only the colours inside them are drawn again from the files.
+ * width: the printed sign's width in pixels, so no more detail is loaded than the paper can show.
+ */
+export async function sharpen(sign, layers, { src, back, cover, picture, backdrop }, width) {
+  const p = sign.pic, bigger = async (small, blob, w) => {
+    const want = Math.min(small.full[0], width * w / 1000);
+    if (!blob || want < small.width * 1.05) return null;
+    return loadPicture(blob, Math.ceil(want * Math.max(...small.full) / small.full[0]));
+  };
+  const out = { ...layers };
+  if (back) out.backdrop = await bigger(back, backdrop, sign.backdrop.w) || back;
+  // Flat colours are chosen from the working-size picture, and have no fine detail to gain.
+  const big = src && !p.flat ? await bigger(src, picture, p.w) : null;
+  if (!big) return out;
+  const detail = process(big, { ...p, paper: 0 }, null), size = paddedSize(big).map(Math.round);
+  if (cover) {
+    // Leave holes where something was covered up, so the repair shows and not what is under it.
+    const m = canvas(src.width, src.height), g = m.getContext('2d'), im = g.createImageData(m.width, m.height), a = maskPixels(cover, src);
+    for (let i = 3; i < a.length; i += 4) if (a[i] > 40) im.data[i] = 255;
+    g.putImageData(im, 0, 0);
+    const d = detail.getContext('2d'); d.globalCompositeOperation = 'destination-out'; d.drawImage(m, 0, 0, detail.width, detail.height);
+  }
+  const fill = (small) => {
+    if (!small) return small;
+    const c = canvas(...size), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(small, 0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'source-atop'; g.drawImage(detail, (c.width - detail.width) / 2, (c.height - detail.height) / 2);
+    return c;
+  };
+  const art = fill(layers.art), free = p.escape !== 'all' ? null : layers.free === layers.art ? art : fill(layers.free);
+  return { ...out, art, free, out: p.escape === 'paint' ? fill(layers.out) : null, picW: big.width, size };
+}
+
+/** Whether two pictures are copies of one another at different sizes: same shape, and alike all over. */
+export function samePicture(a, b) {
+  if (Math.abs(a.width / a.height / (b.width / b.height) - 1) > 0.01) return false;
+  const N = 32, small = (src) => { const c = canvas(N, N), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, N, N); g.drawImage(src, 0, 0, N, N); return g.getImageData(0, 0, N, N).data; };
+  return alike(small(a), small(b));
+}
+/** Whether two small pictures' pixels differ by only a little on average. */
+export function alike(a, b) { let t = 0; for (let i = 0; i < a.length; i++) t += Math.abs(a[i] - b[i]); return t / a.length < 5; }
 
 /** A tint over everything in the picture that counts as background. */
 export function backgroundMarks(src, kept) {

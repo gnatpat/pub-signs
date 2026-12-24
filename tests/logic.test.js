@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { coverUp, harden, knockOutPaper, clearSpot, flatten, recolour } from '../static/js/image.js';
+import { alike, coverUp, harden, knockOutPaper, clearSpot, flatten, recolour } from '../static/js/image.js';
 import { tile, pdf, SIZES, bordered } from '../static/js/print.js';
 import { newSign, applyStyle, STYLES, FONTS } from '../static/js/sign.js';
 
@@ -74,6 +74,11 @@ test('galleries are tidy grids, with signs that never overlap or spill out', () 
     const { width, height, places } = arrange(n, 100, 10); assert.equal(places.length, n);
     for (const [i, p] of places.entries()) { assert.ok(p.x >= 10 && p.y >= 10 && p.x + 110 <= width && p.y + 151 <= height); for (const q of places.slice(0, i)) assert.ok(Math.abs(p.x - q.x) >= 110 || Math.abs(p.y - q.y) >= 151); }
   }
+});
+
+test('copies of a picture count as alike, different pictures do not', () => {
+  const a = Uint8ClampedArray.from({ length: 4096 }, (_, i) => (i * 37) % 251), near = a.map((v, i) => v + (i % 3) - 1), other = a.map((v) => 255 - v);
+  assert.ok(alike(a, a)); assert.ok(alike(a, near)); assert.ok(!alike(a, other));
 });
 
 // 7x7 cream paper with a black ring, cream inside.

@@ -124,11 +124,12 @@ async function addPicture(file, name = file.name) {
   const c = await pics.loadPicture(file);
   const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('');
   let rec = await store.getPicture(hash);
+  const whole = file.size <= 40e6; // anything bigger is kept at working size
+  if (rec && whole && rec.blob.size !== file.size) { rec.blob = new Blob([file], { type: file.type }); await store.putPicture(rec); } // was once kept shrunk
   if (!rec) {
     const s = Math.min(1, 300 / Math.max(c.width, c.height)), t = pics.canvas(Math.max(1, c.width * s), Math.max(1, c.height * s));
     const g = t.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, t.width, t.height); g.drawImage(c, 0, 0, t.width, t.height);
-    // Huge scans are kept at working size, not at full size.
-    rec = { id: hash, name: (name || 'Pasted picture').replace(/\.\w+$/, ''), added: Date.now(), blob: file.size > 12e6 ? await toBlob(c, 'image/png') : new Blob([file], { type: file.type }), thumb: await toBlob(t, 'image/jpeg', 0.85) };
+    rec = { id: hash, name: (name || 'Pasted picture').replace(/\.\w+$/, ''), added: Date.now(), blob: whole ? new Blob([file], { type: file.type }) : await toBlob(c, 'image/png'), thumb: await toBlob(t, 'image/jpeg', 0.85) };
     await store.putPicture(rec);
   }
   return { rec, c };
@@ -145,6 +146,10 @@ async function takeFiles(files) {
   if (failed.length) { const m = `Could not add ${failed.join(', ')}. Try a JPG or PNG.`; hint(m); $('libraryNote').textContent = m; }
 }
 function usePicture(c, blob) {
+  if (src && c.full[0] > src.full[0] * 1.1 && pics.samePicture(src, c)) {
+    src = c; srcBlob = blob; rebuild(); commit(); sync();
+    hint('That’s a sharper copy of the same picture, so I’ve swapped it in and kept everything you’d done.'); return;
+  }
   src = c; srcBlob = blob; erase = out = keep = cover = null; Object.assign(sign.pic, { rot: 0, flip: false, spots: [] });
   fit('fill'); rebuild(); commit(); sync(); setTool('move');
 }
@@ -494,7 +499,7 @@ function printNote() {
   if (how === 'home') { const b = bordered(size), inch = (mm) => (mm / 25.4).toFixed(1); bits.push(`Print on ${us ? size.replace('x', ' × ') + ' inch' : size} paper at 100% (“actual size”), then trim off the white. Each sign comes out ${us ? `${inch(b.w)} × ${inch(b.h)} inches` : `${Math.round(b.w / 10)} × ${Math.round(b.h / 10)} cm`}.`); }
   if (how === 'shop') bits.push(`Ask for ${us ? `${(w / 25.4).toFixed(1)} × ${(h / 25.4).toFixed(1)} inches` : size}, full bleed, trimmed. If they can’t print to the edge, choose the white border instead. Matt paper or card suits a painted sign.`);
   if (which !== 'this') bits.push('This can take a while with lots of signs.');
-  if (src && which === 'this') { const dpi = Math.round(src.width / (sign.pic.w / W * w / 25.4)); if (dpi < 100) bits.push(`Your picture is only ${dpi} dots per inch at this size, so it may look soft up close.`); }
+  if (src && which === 'this') { const dpi = Math.round(src.full[0] / (sign.pic.w / W * w / 25.4)); if (dpi < 100) bits.push(`Your picture is only ${dpi} dots per inch at this size, so it may look soft up close.`); }
   $('printNote').textContent = bits.join(' ');
 }
 $('printForm').onchange = printNote;
@@ -503,9 +508,10 @@ function download(blob, name) { const a = el('a', { href: URL.createObjectURL(bl
 const file = (s) => title(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pub-sign';
 const jpeg = async (c) => new Uint8Array(await (await toBlob(c, 'image/jpeg', 0.93)).arrayBuffer());
 
-/** One sign's pages, at the chosen size. */
-async function pagesFor(s, l) {
-  const { size, how } = choice(), [w, h] = signSize(size), k = DPI[size] / 25.4;
+const open = () => ({ src, back, cover, picture: srcBlob, backdrop: backBlob });
+/** One sign's pages, at the chosen size. from: its pictures and their files, for full detail. */
+async function pagesFor(s, small, from) {
+  const { size, how } = choice(), [w, h] = signSize(size), k = DPI[size] / 25.4, l = await pics.sharpen(s, small, from, w * k);
   const shaped = how === 'shop' && s.board.shape !== 'rect', full = renderToCanvas(s, l, w * k, shaped ? null : '#fff');
   if (how === 'tiles') {
     const t = tile(w, h), m = t.margin, pages = [];
@@ -533,13 +539,13 @@ async function eachSign(fn) {
   await flush(); const list = await store.listSigns();
   for (const [n, r] of list.entries()) {
     $('printNote').textContent = `Making ${n + 1} of ${list.length}: ${title(r.data.sign)}…`;
-    const o = await unpacked(r.data); settle(ruler, o.sign); await fn(o.sign, pics.composeLayers(o.sign, o));
+    const o = await unpacked(r.data); settle(ruler, o.sign); await fn(o.sign, pics.composeLayers(o.sign, o), { ...o, picture: r.data.picture, backdrop: r.data.backdrop });
   }
 }
 async function printAll(which) {
   const { size, how } = choice(), pages = [], files = [], names = new Set();
-  await eachSign(async (s, l) => {
-    const p = await pagesFor(s, l);
+  await eachSign(async (s, l, from) => {
+    const p = await pagesFor(s, l, from);
     if (which === 'all') { pages.push(...p); return; }
     let name = file(s); for (let n = 2; names.has(name); n++) name = `${file(s)}-${n}`;
     names.add(name); files.push([`${name}-${size}-${how}.pdf`, pdf(p)]);
@@ -548,8 +554,8 @@ async function printAll(which) {
   printNote();
 }
 async function busy(b, fn) { const t = b.textContent; b.disabled = true; b.textContent = 'Making it…'; await new Promise((r) => setTimeout(r, 40)); try { await fn(); } catch (e) { console.error(e); $('printNote').textContent = `That didn’t work: ${e.message}. Try a smaller size.`; } finally { b.disabled = false; b.textContent = t; } }
-$('printForm').onsubmit = (e) => { e.preventDefault(); busy($('makePdf'), async () => (choice().which === 'this' ? download(pdf(await pagesFor(sign, layers())), `${file()}-${choice().size}-${choice().how}.pdf`) : printAll(choice().which))); };
-$('makePng').onclick = () => busy($('makePng'), async () => { const { size } = choice(); download(await toBlob(renderToCanvas(sign, layers(), signSize(size)[0] * DPI[size] / 25.4), 'image/png'), `${file()}-${size}.png`); });
+$('printForm').onsubmit = (e) => { e.preventDefault(); busy($('makePdf'), async () => (choice().which === 'this' ? download(pdf(await pagesFor(sign, layers(), open())), `${file()}-${choice().size}-${choice().how}.pdf`) : printAll(choice().which))); };
+$('makePng').onclick = () => busy($('makePng'), async () => { const { size } = choice(), w = signSize(size)[0] * DPI[size] / 25.4; download(await toBlob(renderToCanvas(sign, await pics.sharpen(sign, layers(), open(), w), w), 'image/png'), `${file()}-${size}.png`); });
 
 // ---- Gallery: chosen signs side by side in one PNG
 const gallery = { list: [], chosen: new Set(), drawn: new Map(), turn: 0, png: null };
