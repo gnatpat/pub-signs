@@ -165,6 +165,7 @@ export function render(g, s, layers, opts = {}) {
     }
     if (o) drawArt(g, s.pic, o, layers);
   }
+  if (art && opts.marks) { g.globalAlpha = 0.5; drawArt(g, s.pic, opts.marks, layers); g.globalAlpha = 1; }
   const boxes = {};
   for (const k of ['top', 'name', 'extra']) {
     const t = s.words[k], l = layout(g, t, wordsWidth(s));

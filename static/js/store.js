@@ -1,6 +1,6 @@
 // signs: {id, updated, thumb, data}   versions: {id, signId, at, label, thumb, data}
 // pictures: {id: hash of the file, name, added, blob, thumb}
-// data: {sign, picture: Blob|null, erase: Blob|null, out: Blob|null}
+// data: {sign, picture: Blob|null, and the painted masks erase, out, keep, cover: Blob|null}
 let opening;
 const open = () => opening ||= new Promise((ok, no) => {
   const r = indexedDB.open('pub-sign', 2);

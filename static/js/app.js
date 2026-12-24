@@ -3,6 +3,7 @@ import * as pics from './image.js';
 import { render, renderToCanvas, frameBox, settle } from './render.js';
 import { SIZES, DPI, tile, pdf } from './print.js';
 import * as store from './store.js';
+import { packSign, unpackSign } from './signfile.js';
 import { EXAMPLES } from './examples.js';
 
 const $ = (id) => document.getElementById(id);
@@ -11,17 +12,18 @@ const view = $('sign'), stage = $('stage');
 
 // ---- State. Mask canvases are never changed after a stroke ends, so undo can hold references to them.
 let id = null, sign = newSign();
-let src = null, srcBlob = null, erase = null, out = null;
-let done = null, art = null, keyed = null, free = null, outArt = null, edgeIn = null, edgeOut = null, full = null; // built from the above
+let src = null, srcBlob = null;
+let erase = null, out = null, keep = null, cover = null; // painted masks: rubbed out, breaking out, not background, covered up
+let done = null, art = null, keyed = null, free = null, outArt = null, edgeIn = null, edgeOut = null, full = null, marks = null; // built from the above
 let zoomBy = 1, pan = { x: 0, y: 0 }, fitW = 1; // the view: magnification, canvas offset in CSS px, sign width at 1×
 let tool = 'move', boxes = {}, undo = [], redo = [], last;
 
 const ruler = pics.canvas(1, 1).getContext('2d'); // for measuring words
-const snap = () => (settle(ruler, sign), { json: JSON.stringify(sign), src, srcBlob, erase, out });
-function restore(s) { sign = merge(newSign(), JSON.parse(s.json)); ({ src, srcBlob, erase, out } = s); rebuild(); sync(); }
+const snap = () => (settle(ruler, sign), { json: JSON.stringify(sign), src, srcBlob, erase, out, keep, cover });
+function restore(s) { sign = merge(newSign(), JSON.parse(s.json)); ({ src, srcBlob, erase, out, keep, cover } = s); rebuild(); sync(); }
 function commit() {
   const now = snap();
-  if (last && now.json === last.json && now.src === last.src && now.erase === last.erase && now.out === last.out) return;
+  if (last && now.json === last.json && now.src === last.src && ['erase', 'out', 'keep', 'cover'].every((k) => now[k] === last[k])) return;
   if (last) undo.push(last);
   if (undo.length > 40) undo.shift();
   redo = []; last = now; historyButtons(); saveSoon();
@@ -37,17 +39,19 @@ function buildOut(quick) {
   edgeOut = shape && sign.pic.cutW ? pics.outlineOf(shape, sign.pic, quick) : null;
 }
 function buildFree(quick) { free = keyed && keyed !== done ? pics.tidyEdge(pics.cutOut(keyed, erase), sign.pic.smooth) : art; buildOut(quick); }
-function buildKeyed() { keyed = done && sign.pic.skip ? pics.withoutBackground(done, sign.pic.skip, sign.pic.spots) : done; }
+function buildKeyed() { keyed = done && sign.pic.skip ? pics.withoutBackground(done, sign.pic.skip, sign.pic.spots, keep) : done; marks = null; }
 function buildArt(quick) {
   art = done && pics.cutOut(done, erase);
   edgeIn = art && sign.pic.cutW && sign.pic.cutIn ? pics.outlineOf(art, sign.pic, quick) : null;
   buildFree(quick);
 }
 function rebuild() {
-  done = src && pics.process(src, sign.pic); full = null;
+  // Filling in is slow on big pictures, so only redo it when the painting changes.
+  if (!cover || !src) filled = null; else if (!filled || filled.src !== src || filled.cover !== cover) filled = { src, cover, pic: pics.covered(src, cover) };
+  done = src && pics.process(filled ? filled.pic : src, sign.pic, keep); full = null;
   buildKeyed(); buildArt(); draw();
 }
-let rebuildTimer;
+let rebuildTimer, filled = null;
 const rebuildSoon = () => { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(rebuild, 90); };
 const layers = () => (art ? { art, free, out: outArt, edgeIn, edgeOut, picW: src.width, size: [art.width, art.height] } : null);
 
@@ -64,9 +68,12 @@ function paint() {
   const g = view.getContext('2d');
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, pw, ph); g.translate(pan.x * dpr, pan.y * dpr); g.scale(signW * dpr / W, signW * dpr / W);
   let ghost = null;
-  if (['out', 'in', 'spot'].includes(tool)) ghost = art;
+  if (['out', 'in', 'spot', 'keep', 'cover'].includes(tool)) ghost = art;
+  let shown = null;
+  if (src && (tool === 'spot' || tool === 'keep')) shown = marks ||= pics.backgroundMarks(src, keyed);
+  if (tool === 'cover' && drag && drag.mask) shown = drag.mask;
   if (tool === 'fix' && done) ghost = full ||= pics.cutOut(done, null);
-  boxes = render(g, sign, layers(), { ghost });
+  boxes = render(g, sign, layers(), { ghost, marks: shown });
   $('empty').hidden = !!src;
 }
 
@@ -77,9 +84,9 @@ const toBlob = (c, type, q) => new Promise((ok, no) => c.toBlob((b) => (b ? ok(b
 async function maskBlob(c) { if (!c) return null; if (!maskBlobs.has(c)) maskBlobs.set(c, await toBlob(c, 'image/png')); return maskBlobs.get(c); }
 const title = (s = sign) => s.words.name.text.replace(/\s+/g, ' ').trim() || 'Unnamed sign';
 async function pack() {
-  const s = JSON.parse(JSON.stringify(sign)), a = erase, b = out, picture = srcBlob;
+  const s = JSON.parse(JSON.stringify(sign)), masks = { erase, out, keep, cover }, picture = srcBlob;
   const thumb = await toBlob(renderToCanvas(s, layers(), 300, '#fff'), 'image/jpeg', 0.85);
-  return { thumb, data: { sign: s, picture, erase: await maskBlob(a), out: await maskBlob(b) } };
+  return { thumb, data: { sign: s, picture, erase: await maskBlob(masks.erase), out: await maskBlob(masks.out), keep: await maskBlob(masks.keep), cover: await maskBlob(masks.cover) } };
 }
 function saveSoon() { $('status').textContent = 'Saving…'; clearTimeout(saveTimer); saveTimer = setTimeout(save, 500); }
 function save() {
@@ -97,13 +104,13 @@ async function flush() { if (saveTimer) await save(); else await saving; }
 
 async function maskCanvas(blob) { if (!blob) return null; const c = await pics.loadPicture(blob); maskBlobs.set(c, blob); return c; }
 async function load(data) {
-  const [picture, e, o] = await Promise.all([data.picture ? pics.loadPicture(data.picture) : null, maskCanvas(data.erase), maskCanvas(data.out)]);
-  sign = merge(newSign(), data.sign); src = picture; srcBlob = data.picture; erase = e; out = o;
+  const [picture, e, o, k, c] = await Promise.all([data.picture ? pics.loadPicture(data.picture) : null, maskCanvas(data.erase), maskCanvas(data.out), maskCanvas(data.keep), maskCanvas(data.cover)]);
+  sign = merge(newSign(), data.sign); src = picture; srcBlob = data.picture; erase = e; out = o; keep = k; cover = c;
   if (o && data.sign.pic.skip === undefined) sign.pic.skip = 0; // painted before backgrounds could be skipped
 }
 function begin() { undo = []; redo = []; last = snap(); historyButtons(); setZoom(1); setTool('move'); rebuild(); sync(); }
 async function openSign(rec) { await flush(); await load(rec.data); id = rec.id; localStorage.setItem('pub-sign:last', id); begin(); $('status').textContent = 'Saved in this browser'; }
-async function startNew() { await flush(); id = store.uid(); sign = newSign(); src = srcBlob = erase = out = null; begin(); await save(); }
+async function startNew() { await flush(); id = store.uid(); sign = newSign(); src = srcBlob = erase = out = keep = cover = null; begin(); await save(); }
 
 // ---- Pictures
 /** Put a file in the library (once, however often it is added). Returns its record and pixels. */
@@ -122,6 +129,8 @@ async function addPicture(file, name = file.name) {
 }
 /** Add files to the library. A single one goes straight onto the sign. */
 async function takeFiles(files) {
+  const shared = files.find((f) => f.name.endsWith('.pubsign'));
+  if (shared) return openFile(shared);
   if (!files.length) return;
   const failed = []; let one;
   for (const f of files) { try { one = await addPicture(f); } catch (e) { console.error(e); failed.push(f.name); } }
@@ -129,7 +138,7 @@ async function takeFiles(files) {
   if (failed.length) { const m = `Could not add ${failed.join(', ')}. Try a JPG or PNG.`; hint(m); $('libraryNote').textContent = m; }
 }
 function usePicture(c, blob) {
-  src = c; srcBlob = blob; erase = out = null; Object.assign(sign.pic, { rot: 0, flip: false, spots: [] });
+  src = c; srcBlob = blob; erase = out = keep = cover = null; Object.assign(sign.pic, { rot: 0, flip: false, spots: [] });
   fit('fill'); rebuild(); commit(); sync(); setTool('move');
 }
 async function pick(load) {
@@ -161,14 +170,16 @@ function fit(how) {
 $('choose').onclick = showLibrary; $('addPicture').onclick = () => $('file').click();
 $('file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; takeFiles(f); };
 addEventListener('dragover', (e) => e.preventDefault());
-addEventListener('drop', (e) => { e.preventDefault(); takeFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))); });
+addEventListener('drop', (e) => { e.preventDefault(); takeFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/') || f.name.endsWith('.pubsign'))); });
 addEventListener('paste', (e) => { const f = [...e.clipboardData.files].filter((x) => x.type.startsWith('image/')); if (f.length) { e.preventDefault(); takeFiles(f); } });
 
 // ---- Tools
 const HINTS = {
   move: 'Drag the picture or the words. Scroll or pinch to resize the picture.',
   out: 'Paint over the parts that should burst out of the frame. Scroll to zoom, hold space and drag to look around.',
-  spot: 'Click any background still showing outside the frame.',
+  spot: 'Pink is what counts as background. Click an area to add it, or adjust the slider.',
+  keep: 'Pink is what counts as background. Paint over any part that shouldn’t be.',
+  cover: 'Paint over lettering or marks to fill them in with the background around them.',
   in: 'Paint over anything that should go back behind the frame.',
   rub: 'Paint away parts of the picture you don’t want.',
   fix: 'Paint back parts of the picture you removed by hand.',
@@ -176,7 +187,7 @@ const HINTS = {
 function hint(t) { $('hint').textContent = t; }
 function setTool(t) {
   tool = t; document.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === t));
-  $('brushRow').hidden = t === 'move' || t === 'spot'; $('skipRow').hidden = !['out', 'in', 'spot'].includes(t); $('cursor').hidden = true; view.classList.toggle('brush', t !== 'move' && t !== 'spot'); view.style.cursor = t === 'spot' ? 'crosshair' : ''; hint(HINTS[t]); draw();
+  $('brushRow').hidden = t === 'move' || t === 'spot'; $('skipRow').hidden = !['out', 'in', 'spot', 'keep'].includes(t); $('cursor').hidden = true; view.classList.toggle('brush', t !== 'move' && t !== 'spot'); view.style.cursor = t === 'spot' ? 'crosshair' : ''; hint(HINTS[t]); draw();
 }
 document.querySelectorAll('[data-tool]').forEach((b) => { b.onclick = () => (src || b.dataset.tool === 'move' ? setTool(b.dataset.tool) : hint('Choose a picture first.')); });
 
@@ -203,9 +214,10 @@ function toMask(p, mask) {
 function dab(mask, a, b, add) {
   const p = toMask(a, mask), q = toMask(b, mask), g = mask.getContext('2d');
   g.globalCompositeOperation = add ? 'source-over' : 'destination-out';
-  g.lineCap = 'round'; g.lineWidth = $('brush').value / zoomBy * p.scale; // same size on screen, finer when zoomed in
+  g.strokeStyle = '#ff2fa0'; g.lineCap = 'round'; g.lineWidth = $('brush').value / zoomBy * p.scale; // same size on screen, finer when zoomed in
   g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x + 0.01, q.y); g.stroke();
 }
+const adds = () => ['out', 'rub', 'keep', 'cover'].includes(tool);
 const hit = (p) => ['extra', 'name', 'top'].find((k) => { const b = boxes[k]; return b && p.x > b.x && p.x < b.x + b.w && p.y > b.y && p.y < b.y + b.h; });
 function zoom(f, p) { const c = sign.pic, w = Math.min(6000, Math.max(40, c.w * f)), r = w / c.w; c.x = p.x + (c.x - p.x) * r; c.y = p.y + (c.y - p.y) * r; c.w = w; }
 
@@ -214,31 +226,38 @@ function addSpot(p) {
   const [width, height] = pics.paddedSize(src), q = toMask(p, { width, height });
   const x = (q.x - (width - src.width) / 2) / src.width, y = (q.y - (height - src.height) / 2) / src.height;
   if (x < 0 || y < 0 || x > 1 || y > 1) return;
-  if (!sign.pic.skip) sign.pic.skip = 45;
-  sign.pic.spots = [...sign.pic.spots, [x, y]]; buildKeyed(); buildFree(); draw();
+  if (!sign.pic.skip && !sign.pic.paper) sign.pic.skip = 45;
+  sign.pic.spots = [...sign.pic.spots, [x, y]]; rebuild();
 }
 let spaceDown = false, panning = null; const touches = new Map();
 addEventListener('keydown', (e) => { if (e.code === 'Space' && view.matches(':hover')) { e.preventDefault(); spaceDown = true; view.classList.add('pan'); $('cursor').hidden = true; } });
 addEventListener('keyup', (e) => { if (e.code === 'Space' && spaceDown) { e.preventDefault(); spaceDown = false; view.classList.remove('pan'); } });
 addEventListener('blur', () => { spaceDown = false; view.classList.remove('pan'); });
 const ptrs = new Map(); let drag = null, strokeDirty = false;
+/** While painting, just wipe the pink away under the brush; the real work happens when the brush lifts. */
+function protect() { if (marks) { marks = pics.clone(marks); const g = marks.getContext('2d'); g.globalCompositeOperation = 'destination-out'; g.drawImage(keep, 0, 0, marks.width, marks.height); } draw(); }
 function strokePaint() {
   if (strokeDirty) return; strokeDirty = true;
-  requestAnimationFrame(() => { strokeDirty = false; if (!drag) return; if (tool === 'rub' || tool === 'fix') buildArt(QUICK); else buildOut(QUICK); draw(); });
+  requestAnimationFrame(() => { strokeDirty = false; if (!drag) return; if (tool === 'cover') { draw(); return; } if (tool === 'keep') { protect(); return; } if (tool === 'rub' || tool === 'fix') buildArt(QUICK); else buildOut(QUICK); draw(); });
 }
 view.onpointerdown = (e) => {
   if (e.button === 1 || (e.button === 0 && spaceDown)) { e.preventDefault(); view.setPointerCapture(e.pointerId); panning = { x: e.clientX - pan.x, y: e.clientY - pan.y }; return; }
   if (e.button) return;
   view.setPointerCapture(e.pointerId); const p = at(e); ptrs.set(e.pointerId, p); touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   // A second finger means "zoom the view", so drop the stroke the first finger started.
-  if (tool !== 'move' && ptrs.size === 2) { if (drag && drag.mask) { ({ out, erase } = drag.before); sign.pic.escape = drag.before.escape; buildArt(); draw(); } drag = { pinch: true }; return; }
+  if (tool !== 'move' && ptrs.size === 2) { if (drag && drag.mask) { ({ out, erase, keep, cover } = drag.before); sign.pic.escape = drag.before.escape; buildArt(); draw(); } drag = { pinch: true }; return; }
   if (tool === 'spot') { if (src) drag = { spot: p }; return; }
   if (tool === 'move') { if (ptrs.size === 1) { const k = hit(p); drag = { obj: k ? sign.words[k] : src ? sign.pic : null, words: !!k, p }; if (drag.obj) Object.assign(drag, { ox: drag.obj.x, oy: drag.obj.y }); } return; }
   if (!src || drag) return;
   clearTimeout(finishTimer);
-  const before = { out, erase, escape: sign.pic.escape }, forOut = tool === 'out' || tool === 'in', now = forOut ? out : erase, mask = now ? pics.clone(now) : pics.newMask(src);
-  if (forOut) { out = mask; if (tool === 'out') sign.pic.escape = 'paint'; } else erase = mask;
-  drag = { mask, p, id: e.pointerId, before }; dab(mask, p, p, tool === 'out' || tool === 'rub'); strokePaint();
+  const before = { out, erase, keep, cover, escape: sign.pic.escape }, fresh = (m) => (m ? pics.clone(m) : pics.newMask(src)); let mask;
+  if (tool === 'out' || tool === 'in') { mask = out = fresh(out); if (tool === 'out') sign.pic.escape = 'paint'; }
+  else if (tool === 'keep') mask = keep = fresh(keep);
+  else if (tool === 'cover') mask = cover = fresh(cover);
+  else mask = erase = fresh(erase);
+  // Restore undoes covering up as well as rubbing out.
+  const also = tool === 'fix' && cover ? (cover = fresh(cover)) : null;
+  drag = { mask, also, p, id: e.pointerId, before }; dab(mask, p, p, adds()); if (also) dab(also, p, p, false); strokePaint();
 };
 view.onpointermove = (e) => {
   if (panning) { pan = { x: e.clientX - panning.x, y: e.clientY - panning.y }; draw(); return; }
@@ -261,7 +280,7 @@ view.onpointermove = (e) => {
   }
   ptrs.set(e.pointerId, p);
   if (!drag) return;
-  if (drag.mask) { if (e.pointerId !== drag.id) return; dab(drag.mask, drag.p, p, tool === 'out' || tool === 'rub'); drag.p = p; strokePaint(); return; }
+  if (drag.mask) { if (e.pointerId !== drag.id) return; dab(drag.mask, drag.p, p, adds()); if (drag.also) dab(drag.also, drag.p, p, false); drag.p = p; strokePaint(); return; }
   if (!drag.obj) return;
   drag.obj.x = drag.ox + p.x - drag.p.x; drag.obj.y = drag.oy + p.y - drag.p.y;
   if (drag.obj === sign.words.extra) sign.words.extra.place = 'free';
@@ -272,7 +291,7 @@ view.onpointerup = view.onpointercancel = (e) => {
   panning = null; ptrs.delete(e.pointerId); touches.delete(e.pointerId);
   if (drag && drag.spot && e.type === 'pointerup') addSpot(drag.spot);
   if (!ptrs.size && drag) {
-    if (drag.mask) { if (tool === 'rub' || tool === 'fix') buildArt(QUICK); else buildOut(QUICK); draw(); if (sign.pic.cutW) finishTimer = setTimeout(() => { buildArt(); draw(); }, 350); } drag = null; commit(); sync(); } };
+    if (drag.mask && (tool === 'keep' || tool === 'cover' || drag.also)) { drag = null; rebuild(); } else if (drag.mask) { if (tool === 'rub' || tool === 'fix') buildArt(QUICK); else buildOut(QUICK); draw(); if (sign.pic.cutW) finishTimer = setTimeout(() => { buildArt(); draw(); }, 350); } drag = null; commit(); sync(); } };
 view.onpointerleave = () => { $('cursor').hidden = true; };
 let wheelTimer;
 view.addEventListener('wheel', (e) => {
@@ -377,10 +396,21 @@ const when = (t) => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour
 const deleter = (fn) => { const b = btn('Delete', () => { if (b.dataset.sure) fn(); else { b.dataset.sure = 1; b.textContent = 'Really delete?'; } }); b.className = 'bad'; return b; };
 
 async function showSigns() {
+  $('signsNote').textContent = '';
   await flush();
   $('signCards').replaceChildren(...(await store.listSigns()).map((r) => el('div', { className: 'card' }, thumb(r.thumb), el('strong', { textContent: title(r.data.sign) }), el('small', { textContent: r.id === id ? 'Open now' : when(r.updated) }),
-    el('div', { className: 'buttons' }, ...(r.id === id ? [] : [btn('Open', async () => { await openSign(r); $('signs').close(); }), deleter(async () => { await store.deleteSign(r.id); showSigns(); })])))));
+    el('div', { className: 'buttons' }, btn('Download', () => download(packSign(r.data), `${file(r.data.sign)}.pubsign`)), ...(r.id === id ? [] : [btn('Open', async () => { await openSign(r); $('signs').close(); }), deleter(async () => { await store.deleteSign(r.id); showSigns(); })])))));
   if (!$('signs').open) $('signs').showModal();
+}
+/** Open a sign someone sent, as a new sign of your own. */
+async function openFile(file) {
+  try {
+    const data = await unpackSign(file);
+    await flush(); await load(data);
+    id = store.uid(); begin(); await save();
+    if (data.picture) await addPicture(data.picture, title());
+    $('signs').close(); hint(`Opened “${title()}” as a new sign.`);
+  } catch (e) { console.error(e); const m = e.message || 'That sign could not be opened.'; $('signsNote').textContent = m; hint(m); }
 }
 async function showVersions() {
   const list = await store.listVersions(id);
@@ -391,6 +421,8 @@ async function showVersions() {
 }
 async function keepVersion(label) { await store.putVersion({ id: store.uid(), signId: id, at: Date.now(), label, ...await pack() }); }
 $('openSigns').onclick = showSigns; $('openVersions').onclick = showVersions;
+$('openFile').onclick = () => $('signFile').click();
+$('signFile').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) openFile(f); };
 $('newSign').onclick = async () => { await startNew(); $('signs').close(); };
 $('copySign').onclick = async () => { await flush(); id = store.uid(); undo = []; redo = []; historyButtons(); await save(); $('signs').close(); hint('This is the copy. The original is in My signs.'); };
 $('versionForm').onsubmit = async (e) => { e.preventDefault(); await keepVersion($('versionLabel').value.trim() || title()); $('versionLabel').value = ''; showVersions(); };
@@ -408,7 +440,7 @@ function printNote() {
 $('printForm').onchange = printNote;
 $('openPrint').onclick = () => { printNote(); $('print').showModal(); };
 function download(blob, name) { const a = el('a', { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
-const file = () => title().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pub-sign';
+const file = (s) => title(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pub-sign';
 const jpeg = async (c) => new Uint8Array(await (await toBlob(c, 'image/jpeg', 0.93)).arrayBuffer());
 
 async function makePdf() {

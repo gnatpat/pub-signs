@@ -14,6 +14,7 @@ Signs live in IndexedDB, so they belong to one browser *and* one address:
 - `static/js/render.js` – draws a sign at any size (1000 units wide)
 - `static/js/image.js` – paper knock-out, flat colours, recolouring, cut-outs
 - `static/js/print.js` – paper sizes, sheet tiling, PDF writer
+- `static/js/signfile.js` – the `.pubsign` file for sending one sign to someone
 - `static/js/store.js` – IndexedDB: signs, their saved versions, and the picture library
 - `static/js/examples.js` – the bundled public domain pictures
 - `static/js/app.js` – the editor

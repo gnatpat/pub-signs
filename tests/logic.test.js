@@ -1,9 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { harden, knockOutPaper, clearSpot, flatten, recolour } from '../static/js/image.js';
+import { coverUp, harden, knockOutPaper, clearSpot, flatten, recolour } from '../static/js/image.js';
 import { tile, pdf, SIZES } from '../static/js/print.js';
 import { newSign, applyStyle, STYLES, FONTS } from '../static/js/sign.js';
+
+import { packSign, unpackSign } from '../static/js/signfile.js';
+
+test('a sign file round-trips its settings, picture and brushwork', async () => {
+  const sign = newSign(); sign.words.name.text = 'The Goose\n& Crème'; sign.pic.spots = [[0.1, 0.2]];
+  const d = await unpackSign(packSign({ sign, picture: new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }), erase: null, out: new Blob(['mask'], { type: 'image/png' }) }));
+  assert.deepEqual(d.sign, sign); assert.equal(d.erase, null); assert.equal(await d.out.text(), 'mask');
+  assert.equal(d.picture.type, 'image/png'); assert.deepEqual([...new Uint8Array(await d.picture.arrayBuffer())], [1, 2, 3]);
+});
+test('a sign file with odd settings falls back to defaults', async () => {
+  const d = await unpackSign(packSign({ sign: { words: { name: { text: 5 }, top: null }, pic: { flat: 1e9, spots: ['x', [1, 2]] }, extra: 1 } }));
+  assert.equal(d.sign.words.name.text, newSign().words.name.text); assert.equal(d.sign.pic.flat, 20);
+  assert.deepEqual(d.sign.pic.spots, [[1, 2]]); assert.equal(d.sign.extra, undefined);
+});
+test('other files and cut-off sign files are refused', async () => {
+  await assert.rejects(unpackSign(new Blob(['hello there'])), /isn’t a pub sign/);
+  const whole = packSign({ sign: newSign(), picture: new Blob(['12345']) });
+  await assert.rejects(unpackSign(whole.slice(0, whole.size - 2)), /damaged/);
+});
 
 // 7x7 cream paper with a black ring, cream inside.
 function ring() {
@@ -27,6 +46,26 @@ test('knocking out paper everywhere clears enclosed areas too', () => {
 test('clicking a spot clears only the area it is joined to', () => {
   const d = ring(); clearSpot(d, 7, 7, 40, [0.5, 0.5]);
   assert.equal(alpha(d, 3, 3), 0); assert.equal(alpha(d, 1, 1), 255); assert.equal(alpha(d, 0, 0), 255);
+});
+test('background that fades from one colour to another is all cleared, but not the subject', () => {
+  const w = 120, h = 60, d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const t = x / w, grain = ((x * 7 + y * 13) % 5 - 2) * 6, on = Math.hypot(x - 60, y - 30) < 12;
+    d.set(on ? [90, 130, 50, 255] : [210 - 45 * t + grain, 175 + 20 * t + grain, 145 + 50 * t + grain, 255], (y * w + x) * 4);
+  }
+  knockOutPaper(d, w, h, 45, true);
+  const a = (x, y) => d[(y * w + x) * 4 + 3];
+  for (const [x, y] of [[2, 2], [117, 3], [30, 30], [90, 50], [118, 57]]) assert.equal(a(x, y), 0, `${x},${y}`);
+  assert.equal(a(60, 30), 255); assert.equal(a(53, 30), 255);
+});
+test('covering up replaces ink with the paper around it and touches nothing else', () => {
+  const w = 60, h = 40, d = new Uint8ClampedArray(w * h * 4), mask = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) d.set([180, 182, 185, 255], i * 4);
+  for (let x = 20; x < 40; x++) { d.set([10, 10, 10, 255], (20 * w + x) * 4); for (let y = 17; y < 24; y++) mask[y * w + x] = 1; }
+  d.set([10, 10, 10, 255], (5 * w + 5) * 4);
+  coverUp(d, w, h, mask);
+  for (let x = 20; x < 40; x++) assert.ok(Math.abs(d[(20 * w + x) * 4] - 180) < 4);
+  assert.equal(d[(5 * w + 5) * 4], 10);
 });
 test('harden drops faint edges and fills strong ones', () => {
   const d = new Uint8ClampedArray([9, 9, 9, 40, 9, 9, 9, 128, 9, 9, 9, 220]); harden(d, 4);

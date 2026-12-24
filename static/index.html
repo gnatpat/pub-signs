@@ -31,7 +31,9 @@
       <button data-tool="move">Move</button>
       <button data-tool="out">Break out</button>
       <button data-tool="in">Tuck back in</button>
-      <button data-tool="spot">Clear background</button>
+      <button data-tool="spot">Mark background</button>
+      <button data-tool="keep">Not background</button>
+      <button data-tool="cover">Cover up</button>
       <button data-tool="rub">Rub out</button>
       <button data-tool="fix">Restore</button>
       <label id="brushRow">Brush <input id="brush" type="range" min="8" max="220" value="70"></label>
@@ -44,6 +46,7 @@
 </main>
 <div id="cursor" hidden></div>
 <input id="file" type="file" accept="image/*" multiple hidden>
+<input id="signFile" type="file" hidden>
 <datalist id="paints">
   <option value="#0b0c12"><option value="#14201b"><option value="#39401f"><option value="#0f3b2e"><option value="#3d0f16"><option value="#a31f1c"><option value="#1d4590"><option value="#0e1c4d"><option value="#553019"><option value="#d9b45f"><option value="#e8c87a"><option value="#fbf3df">
 </datalist>
@@ -57,7 +60,9 @@
 </dialog>
 <dialog id="signs" aria-labelledby="signsT">
   <div class="dhead"><h2 id="signsT">My signs</h2><form method="dialog"><button>Close</button></form></div>
-  <div class="buttons"><button id="newSign" class="main">New sign</button><button id="copySign">Duplicate this one</button></div>
+  <div class="buttons"><button id="newSign" class="main">New sign</button><button id="copySign">Duplicate this one</button><button id="openFile">Open a sign file</button></div>
+  <p class="note">Download a sign to send it to someone. They can open the file here and carry on editing.</p>
+  <p class="note" id="signsNote" role="status"></p>
   <div class="cards" id="signCards"></div>
 </dialog>
 <dialog id="versions" aria-labelledby="versionsT">

@@ -19,15 +19,65 @@ export function paperColour(d, w, h) {
   return [b[0] / b[3], b[1] / b[3], b[2] / b[3]];
 }
 
-const fader = (d, c, tol) => (i) => { d[i * 4 + 3] = Math.round(d[i * 4 + 3] * Math.min(1, Math.max(0, (dist(d, i * 4, c) - tol) / (tol * 0.4 + 10)))); };
+/**
+ * What colour the background is at each point, starting from colour c at the given pixels. Works on small
+ * averaged cells, which hides grain, and lets the colour drift gradually, so faded or stained paper still counts.
+ */
+function backgroundField(d, w, h, c, tol, starts) {
+  const s = Math.max(1, Math.ceil(Math.max(w, h) / 160)), gw = Math.ceil(w / s), gh = Math.ceil(h / s), n = gw * gh;
+  const cell = new Float32Array(n * 3), count = new Uint32Array(n), ref = new Float32Array(n * 3), got = new Uint8Array(n);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4; if (d[i + 3] < 128) continue;
+    const g = Math.floor(y / s) * gw + Math.floor(x / s); count[g]++;
+    for (let m = 0; m < 3; m++) cell[g * 3 + m] += d[i + m];
+  }
+  for (let g = 0; g < n; g++) for (let m = 0; m < 3; m++) cell[g * 3 + m] = count[g] ? cell[g * 3 + m] / count[g] : c[m];
+  const far = (g, r, o) => Math.hypot(cell[g * 3] - r[o], cell[g * 3 + 1] - r[o + 1], cell[g * 3 + 2] - r[o + 2]);
+  const queue = [];
+  for (const p of starts) {
+    const g = Math.floor(Math.floor(p / w) / s) * gw + Math.floor((p % w) / s);
+    if (!got[g] && far(g, c, 0) < tol) { got[g] = 1; queue.push(g); for (let m = 0; m < 3; m++) ref[g * 3 + m] = (c[m] + cell[g * 3 + m]) / 2; }
+  }
+  if (!queue.length) return () => c;
+  const next = (g, fn) => { const x = g % gw; if (x) fn(g - 1); if (x < gw - 1) fn(g + 1); if (g >= gw) fn(g - gw); if (g < n - gw) fn(g + gw); };
+  for (let q = 0; q < queue.length; q++) next(queue[q], (g) => {
+    const o = queue[q] * 3;
+    if (got[g] || far(g, ref, o) > tol * 0.5 + 4 || far(g, c, 0) > tol + 50) return;
+    got[g] = 1; queue.push(g); for (let m = 0; m < 3; m++) ref[g * 3 + m] = ref[o + m] * 0.7 + cell[g * 3 + m] * 0.3;
+  });
+  // Everywhere else, borrow from the nearest background.
+  for (let q = 0; q < queue.length; q++) next(queue[q], (g) => { if (got[g]) return; got[g] = 1; queue.push(g); for (let m = 0; m < 3; m++) ref[g * 3 + m] = ref[queue[q] * 3 + m]; });
+  const at = [0, 0, 0];
+  return (i) => {
+    const fx = Math.min(gw - 1, Math.max(0, ((i % w) + 0.5) / s - 0.5)), fy = Math.min(gh - 1, Math.max(0, (Math.floor(i / w) + 0.5) / s - 0.5));
+    const x = Math.floor(fx), y = Math.floor(fy), u = fx - x, v = fy - y, a = (y * gw + x) * 3, r = x < gw - 1 ? 3 : 0, b = y < gh - 1 ? gw * 3 : 0;
+    for (let m = 0; m < 3; m++) at[m] = (ref[a + m] * (1 - u) + ref[a + r + m] * u) * (1 - v) + (ref[a + b + m] * (1 - u) + ref[a + b + r + m] * u) * v;
+    return at;
+  };
+}
 
-/** Clear everything close to colour c that is joined to the starting pixels, in place. */
-function flood(d, w, h, c, tol, starts) {
-  const n = w * h, done = new Uint8Array(n), stack = [], fade = fader(d, c, tol);
+/** How far pixel i is from the background there. Lone specks are judged by their neighbours. */
+function distances(d, w, h, field) {
+  return (i) => {
+    const c = field(i), own = dist(d, i * 4, c); if (own < 12) return own;
+    const x = i % w, y = Math.floor(i / w), avg = [0, 0, 0]; let n = 0;
+    for (let v = Math.max(0, y - 1); v <= Math.min(h - 1, y + 1); v++) for (let u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++) { const k = (v * w + u) * 4; avg[0] += d[k]; avg[1] += d[k + 1]; avg[2] += d[k + 2]; n++; }
+    return Math.min(own, Math.hypot(avg[0] / n - c[0], avg[1] / n - c[1], avg[2] / n - c[2]));
+  };
+}
+
+/** Clear the background joined to the starting pixels, in place; or all of it, if everywhere. */
+function clearFrom(d, w, h, c, tol, starts, everywhere) {
+  const n = w * h, far = distances(d, w, h, backgroundField(d, w, h, c, tol, starts));
+  const fade = (i, q) => { d[i * 4 + 3] = Math.round(d[i * 4 + 3] * Math.min(1, Math.max(0, (q - tol) / (tol * 0.4 + 10)))); };
+  if (everywhere) { for (let i = 0; i < n; i++) if (d[i * 4 + 3]) fade(i, far(i)); return; }
+  const done = new Uint8Array(n), stack = [];
   const visit = (i) => {
     if (done[i]) return;
     done[i] = 1;
-    if (d[i * 4 + 3] < 8 || dist(d, i * 4, c) < tol) { stack.push(i); d[i * 4 + 3] = 0; } else fade(i);
+    if (d[i * 4 + 3] < 8) { stack.push(i); return; }
+    const q = far(i);
+    if (q < tol) { stack.push(i); d[i * 4 + 3] = 0; } else fade(i, q);
   };
   starts.forEach(visit);
   while (stack.length) {
@@ -43,18 +93,83 @@ function flood(d, w, h, c, tol, starts) {
 export function knockOutPaper(d, w, h, tol, edgesOnly) {
   const c = paperColour(d, w, h);
   if (!c || tol <= 0) return;
-  if (!edgesOnly) { const fade = fader(d, c, tol); for (let i = 0; i < w * h; i++) fade(i); return; }
   const starts = [];
   for (let x = 0; x < w; x++) starts.push(x, (h - 1) * w + x);
   for (let y = 0; y < h; y++) starts.push(y * w, y * w + w - 1);
-  flood(d, w, h, c, tol, starts);
+  clearFrom(d, w, h, c, tol, starts, !edgesOnly);
 }
 
 /** Clear the area of similar colour around a clicked spot (0–1 across the picture), in place. */
 export function clearSpot(d, w, h, tol, [fx, fy]) {
-  const x = Math.min(w - 1, Math.max(0, Math.floor(fx * w))), y = Math.min(h - 1, Math.max(0, Math.floor(fy * h))), i = (y * w + x) * 4;
-  if (d[i + 3] < 8) return; // already clear
-  flood(d, w, h, [d[i], d[i + 1], d[i + 2]], tol, [y * w + x]);
+  const x = Math.min(w - 1, Math.max(0, Math.floor(fx * w))), y = Math.min(h - 1, Math.max(0, Math.floor(fy * h))), i = y * w + x;
+  if (d[i * 4 + 3] < 8) return; // already clear
+  const c = [0, 0, 0]; let n = 0;
+  for (let v = Math.max(0, y - 1); v <= Math.min(h - 1, y + 1); v++) for (let u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++) { const k = (v * w + u) * 4; for (let m = 0; m < 3; m++) c[m] += d[k + m]; n++; }
+  clearFrom(d, w, h, c.map((v) => v / n), tol, [i]);
+}
+
+/**
+ * Fill the masked pixels in from the background around them, in place: smooth colour first, then a
+ * patch of nearby grain so the repair does not look like a smudge. mask: 1 where filling is wanted.
+ */
+export function coverUp(d, w, h, mask) {
+  const seen = new Uint8Array(w * h), reach = Math.max(4, Math.round(Math.max(w, h) / 90));
+  const around = (i, fn) => { const x = i % w; if (x) fn(i - 1); if (x < w - 1) fn(i + 1); if (i >= w) fn(i - w); if (i < w * (h - 1)) fn(i + w); };
+  for (let first = 0; first < mask.length; first++) {
+    if (!mask[first] || seen[first]) continue;
+    const hole = [first]; seen[first] = 1;
+    for (let q = 0; q < hole.length; q++) around(hole[q], (i) => { if (mask[i] && !seen[i]) { seen[i] = 1; hole.push(i); } });
+    // The rim: pixels within reach of the hole. Its commonest colour is taken as the background.
+    const rim = [], inRim = new Set(); let edge = hole;
+    for (let s = 0; s < reach; s++) { const more = []; for (const i of edge) around(i, (k) => { if (!mask[k] && !inRim.has(k) && d[k * 4 + 3] > 128) { inRim.add(k); more.push(k); rim.push(k); } }); edge = more; }
+    if (!rim.length) continue;
+    const bins = new Map();
+    for (const i of rim) { const k = (d[i * 4] >> 5) << 6 | (d[i * 4 + 1] >> 5) << 3 | d[i * 4 + 2] >> 5, b = bins.get(k) || [0, 0, 0, 0]; b[0] += d[i * 4]; b[1] += d[i * 4 + 1]; b[2] += d[i * 4 + 2]; b[3]++; bins.set(k, b); }
+    const top = [...bins.values()].sort((a, b) => b[3] - a[3])[0], c = [top[0] / top[3], top[1] / top[3], top[2] / top[3]];
+    let good = rim.filter((i) => dist(d, i * 4, c) < 60); if (good.length < rim.length * 0.1) good = rim;
+
+    let x0 = w, y0 = h, x1 = 0, y1 = 0;
+    for (const l of [hole, rim]) for (const i of l) { const x = i % w, y = Math.floor(i / w); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    // Average the rim into ever coarser grids, then fill gaps back down from coarse to fine.
+    let lw = x1 - x0 + 1, lh = y1 - y0 + 1, level = { w: lw, h: lh, v: new Float32Array(lw * lh * 4) };
+    for (const i of good) { const o = ((Math.floor(i / w) - y0) * lw + (i % w) - x0) * 4; for (let m = 0; m < 3; m++) level.v[o + m] = d[i * 4 + m]; level.v[o + 3] = 1; }
+    const levels = [level];
+    while (level.w > 1 || level.h > 1) {
+      const a = level, b = { w: Math.ceil(a.w / 2), h: Math.ceil(a.h / 2) }; b.v = new Float32Array(b.w * b.h * 4);
+      for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) { const p = (y * a.w + x) * 4, o = ((y >> 1) * b.w + (x >> 1)) * 4, k = a.v[p + 3]; if (k) { for (let m = 0; m < 3; m++) b.v[o + m] += a.v[p + m] * k; b.v[o + 3] += k; } }
+      for (let o = 0; o < b.v.length; o += 4) if (b.v[o + 3]) { for (let m = 0; m < 3; m++) b.v[o + m] /= b.v[o + 3]; b.v[o + 3] = Math.min(1, b.v[o + 3]); }
+      levels.push(level = b);
+    }
+    for (let l = levels.length - 2; l >= 0; l--) {
+      const a = levels[l], b = levels[l + 1];
+      for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) {
+        const o = (y * a.w + x) * 4; if (a.v[o + 3]) continue;
+        const fx = Math.min(b.w - 1, Math.max(0, x / 2 - 0.25)), fy = Math.min(b.h - 1, Math.max(0, y / 2 - 0.25)), X = Math.floor(fx), Y = Math.floor(fy), u = fx - X, v = fy - Y;
+        const p = (Y * b.w + X) * 4, r = X < b.w - 1 ? 4 : 0, s = Y < b.h - 1 ? b.w * 4 : 0;
+        for (let m = 0; m < 3; m++) a.v[o + m] = (b.v[p + m] * (1 - u) + b.v[p + r + m] * u) * (1 - v) + (b.v[p + s + m] * (1 - u) + b.v[p + s + r + m] * u) * v;
+        a.v[o + 3] = 1;
+      }
+    }
+
+    // Grain: the plainest nearby squares that match the background, shuffled so no pattern repeats.
+    const T = Math.max(6, Math.round(Math.max(w, h) / 45)), step = Math.max(2, T >> 1); const squares = [];
+    for (let y = Math.max(0, y0 - 4 * T); y + T <= Math.min(h, y1 + 4 * T); y += step) for (let x = Math.max(0, x0 - 4 * T); x + T <= Math.min(w, x1 + 4 * T); x += step) {
+      const a = [0, 0, 0]; let sq = 0, ok = true;
+      for (let v = 0; ok && v < T; v++) for (let u = 0; u < T; u++) { const i = (y + v) * w + x + u; if (mask[i] || d[i * 4 + 3] < 200) { ok = false; break; } for (let m = 0; m < 3; m++) { const q = d[i * 4 + m]; a[m] += q; sq += q * q; } }
+      if (!ok) continue;
+      const N = T * T, mean = a.map((q) => q / N), spread = sq / N - mean[0] ** 2 - mean[1] ** 2 - mean[2] ** 2, s = spread + 0.3 * ((mean[0] - c[0]) ** 2 + (mean[1] - c[1]) ** 2 + (mean[2] - c[2]) ** 2);
+      squares.push({ x, y, mean, s });
+    }
+    squares.sort((a, b) => a.s - b.s);
+    const pick = squares.slice(0, 40).filter((q) => q.s < squares[0].s * 1.6 + 30), base = levels[0], out = new Float32Array(hole.length * 3);
+    hole.forEach((i, k) => {
+      const x = i % w - x0, y = Math.floor(i / w) - y0, o = (y * lw + x) * 4;
+      const r = Math.imul(Math.floor(x / T) * 73856093 ^ Math.floor(y / T) * 19349663, 2654435761) >>> 8, best = pick[(r >> 2) % pick.length];
+      const u = r & 1 ? x % T : T - 1 - x % T, v = r & 2 ? y % T : T - 1 - y % T, g = best && ((best.y + v) * w + best.x + u) * 4;
+      for (let m = 0; m < 3; m++) out[k * 3 + m] = base.v[o + m] + (best ? d[g + m] - best.mean[m] : 0);
+    });
+    hole.forEach((i, k) => { for (let m = 0; m < 3; m++) d[i * 4 + m] = out[k * 3 + m]; });
+  }
 }
 
 /** Reduce to k flat colours, in place. */
@@ -112,7 +227,29 @@ export async function loadPicture(blob) {
 export function paddedSize(pic) { const p = Math.max(pic.width, pic.height) * PAD; return [pic.width + 2 * p, pic.height + 2 * p]; }
 export function newMask(pic) { const [w, h] = paddedSize(pic), s = MASK / Math.max(w, h); return canvas(w * s, h * s); }
 
-export function process(src, p) {
+/** A mask's painted area at the picture's own size, as alpha values. */
+function maskPixels(mask, pic) {
+  const c = canvas(pic.width, pic.height), g = c.getContext('2d', { willReadFrequently: true }), [w, h] = paddedSize(pic);
+  g.drawImage(mask, (pic.width - w) / 2, (pic.height - h) / 2, w, h);
+  return g.getImageData(0, 0, c.width, c.height).data;
+}
+/** The picture with the covered-up parts filled in. */
+export function covered(src, mask) {
+  const c = canvas(src.width, src.height), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0);
+  const im = g.getImageData(0, 0, c.width, c.height), a = maskPixels(mask, src), m = new Uint8Array(c.width * c.height);
+  for (let i = 0; i < m.length; i++) m[i] = a[i * 4 + 3] > 90 ? 1 : 0;
+  coverUp(im.data, c.width, c.height, m); g.putImageData(im, 0, 0);
+  return clone(c);
+}
+/** Run fn, which clears background, then put back whatever was painted as "not background". */
+function protecting(im, pic, keep, fn) {
+  const was = keep && im.data.slice(); fn();
+  if (!keep) return;
+  const a = maskPixels(keep, pic);
+  for (let i = 3; i < a.length; i += 4) if (a[i] > 90) im.data[i] = was[i];
+}
+
+export function process(src, p, keep) {
   const c = canvas(src.width, src.height), g = c.getContext('2d', { willReadFrequently: true });
   // A touch of blur first stops fine hatching turning into speckle.
   const blur = p.flat ? Math.max(src.width, src.height) / 1100 : 0;
@@ -120,7 +257,7 @@ export function process(src, p) {
   g.drawImage(src, 0, 0); g.filter = 'none';
   if (p.paper || p.flat || p.recolor) {
     const im = g.getImageData(0, 0, c.width, c.height);
-    if (p.paper) knockOutPaper(im.data, c.width, c.height, p.paper, p.edgesOnly);
+    if (p.paper) protecting(im, src, keep, () => { knockOutPaper(im.data, c.width, c.height, p.paper, p.edgesOnly); for (const s of p.spots) clearSpot(im.data, c.width, c.height, p.paper, s); });
     if (p.recolor) recolour(im.data, p.dark, p.mid, p.light);
     if (p.flat) flatten(im.data, p.flat);
     g.putImageData(im, 0, 0);
@@ -129,12 +266,14 @@ export function process(src, p) {
 }
 
 /** The picture without its background, for the parts that break out of the frame. */
-export function withoutBackground(done, tol, spots) {
+export function withoutBackground(done, tol, spots, keep) {
   const c = canvas(done.width, done.height), g = c.getContext('2d', { willReadFrequently: true });
   g.drawImage(done, 0, 0);
   const im = g.getImageData(0, 0, c.width, c.height);
-  knockOutPaper(im.data, c.width, c.height, tol, true);
-  for (const s of spots) clearSpot(im.data, c.width, c.height, tol, s);
+  protecting(im, done, keep, () => {
+    knockOutPaper(im.data, c.width, c.height, tol, true);
+    for (const s of spots) clearSpot(im.data, c.width, c.height, tol, s);
+  });
   g.putImageData(im, 0, 0);
   return clone(c);
 }
@@ -181,5 +320,13 @@ export function tidyEdge(art, smooth) {
 export function keepMasked(art, mask) {
   const c = clone(art), g = c.getContext('2d');
   g.globalCompositeOperation = 'destination-in'; g.drawImage(mask, 0, 0, c.width, c.height);
+  return c;
+}
+
+/** A tint over everything in the picture that counts as background. */
+export function backgroundMarks(src, kept) {
+  const c = cutOut(src, null), g = c.getContext('2d');
+  g.globalCompositeOperation = 'source-in'; g.fillStyle = '#ff2fa0'; g.fillRect(0, 0, c.width, c.height);
+  g.globalCompositeOperation = 'destination-out'; g.drawImage(kept, (c.width - kept.width) / 2, (c.height - kept.height) / 2);
   return c;
 }
