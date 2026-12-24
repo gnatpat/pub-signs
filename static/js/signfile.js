@@ -2,7 +2,9 @@
 // Layout: 8-byte tag, 4-byte header length, JSON header {sign, blobs: [[key, type, size]…]}, then the blobs in order.
 import { newSign, merge } from './sign.js';
 
-const TAG = 'PUBSIGN1', KEYS = ['picture', 'erase', 'out', 'keep', 'cover', 'backdrop'];
+/** The files a sign's data may hold, besides its settings. */
+export const DATA_FILES = ['picture', 'erase', 'out', 'keep', 'cover', 'backdrop'];
+const TAG = 'PUBSIGN1', KEYS = DATA_FILES;
 
 export function packSign(data) {
   const held = KEYS.filter((k) => data[k]);
@@ -22,6 +24,15 @@ function known(base, v) {
   return out;
 }
 
+/** Settings from a file, made safe to use. files: the sign's pictures and masks. */
+export function cleanSign(from, files) {
+  const sign = known(newSign(), from), whole = merge(newSign(), sign), p = whole.pic;
+  if (files.out && sign.pic?.skip === undefined) p.skip = 0; // as when opening an old sign
+  p.flat = Math.min(20, Math.max(0, p.flat));
+  p.spots = p.spots.filter((s) => Array.isArray(s) && s.length === 2 && s.every(Number.isFinite)).slice(0, 200);
+  return whole;
+}
+
 export async function unpackSign(file) {
   if (await file.slice(0, 8).text() !== TAG) throw new Error('That isn’t a pub sign file.');
   try {
@@ -31,12 +42,7 @@ export async function unpackSign(file) {
       if (!KEYS.includes(k) || !(size > 0) || at + size > file.size) throw new Error('bad blob');
       data[k] = file.slice(at, at + size, type); at += size;
     }
-    const sign = known(newSign(), head.sign);
-    data.sign = merge(newSign(), sign);
-    const p = data.sign.pic;
-    if (data.out && sign.pic?.skip === undefined) p.skip = 0; // as when opening an old sign
-    p.flat = Math.min(20, Math.max(0, p.flat));
-    p.spots = p.spots.filter((s) => Array.isArray(s) && s.length === 2 && s.every(Number.isFinite)).slice(0, 200);
+    data.sign = cleanSign(head.sign, data);
     return data;
   } catch (e) { throw new Error('That sign file is damaged or incomplete.', { cause: e }); }
 }

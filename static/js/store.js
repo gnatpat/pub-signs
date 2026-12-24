@@ -23,6 +23,11 @@ export const listSigns = async () => (await tx(['signs'], 'readonly', (t) => t.o
 export const getSign = (id) => tx(['signs'], 'readonly', (t) => t.objectStore('signs').get(id));
 export const putSign = (rec) => tx(['signs'], 'readwrite', (t) => t.objectStore('signs').put(rec));
 export const listVersions = async (id) => (await tx(['versions'], 'readonly', (t) => t.objectStore('versions').index('signId').getAll(id))).sort((a, b) => b.at - a.at);
+export const allVersions = () => tx(['versions'], 'readonly', (t) => t.objectStore('versions').getAll());
+/** Add a whole restored backup, or none of it if anything fails. */
+export const addAll = ({ signs, versions, pictures }) => tx(['signs', 'versions', 'pictures'], 'readwrite', (t) => {
+  for (const [name, list] of Object.entries({ signs, versions, pictures })) for (const r of list) t.objectStore(name).put(r);
+});
 export const putVersion = (rec) => tx(['versions'], 'readwrite', (t) => t.objectStore('versions').put(rec));
 export const deleteVersion = (id) => tx(['versions'], 'readwrite', (t) => t.objectStore('versions').delete(id));
 export const listPictures = async () => (await tx(['pictures'], 'readonly', (t) => t.objectStore('pictures').getAll())).sort((a, b) => b.added - a.added);

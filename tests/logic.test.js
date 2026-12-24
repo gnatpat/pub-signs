@@ -48,6 +48,23 @@ test('randomising one thing leaves the others alone', () => {
   assert.equal(c.frame.shape, s.frame.shape); assert.equal(c.words.name.font, s.words.name.font); assert.notEqual(c.board.color, s.board.color);
 });
 
+import { packBackup, unpackBackup, planRestore, zip } from '../static/js/backup.js';
+
+test('a backup holds everything, stores shared pictures once, and restores without replacing', async () => {
+  const pic = () => new Blob([new Uint8Array(50000).fill(7)], { type: 'image/png' }), t = new Blob(['t'], { type: 'image/jpeg' });
+  const data = () => ({ sign: newSign(), picture: pic(), erase: null, out: null, keep: null, cover: null, backdrop: null });
+  const all = { signs: [{ id: 'a', updated: 5, thumb: t, data: data() }, { id: 'b', updated: 6, thumb: t, data: data() }], versions: [{ id: 'v', signId: 'a', at: 4, label: 'One', thumb: t, data: data() }], pictures: [{ id: 'p', name: 'Pig', added: 1, blob: pic(), thumb: t }] };
+  const file = await packBackup(all); assert.ok(file.size < 80000);
+  const got = await unpackBackup(file); assert.equal(got.signs.length, 2); assert.deepEqual(got.signs[0].data.sign, all.signs[0].data.sign); assert.equal(got.versions[0].data.picture.size, 50000); assert.equal(got.pictures[0].blob.type, 'image/png');
+  const count = (p) => [p.signs.length, p.versions.length, p.pictures.length], none = { signs: [], versions: [], pictures: [] };
+  assert.deepEqual(count(planRestore(got, none)), [2, 1, 1]); assert.deepEqual(count(planRestore(got, all)), [0, 0, 0]);
+  const edited = { ...all, signs: [{ ...all.signs[0], updated: 9 }, all.signs[1]] }, p = planRestore(got, edited);
+  assert.deepEqual(count(p), [1, 1, 0]); assert.notEqual(p.signs[0].id, 'a'); assert.equal(p.versions[0].signId, p.signs[0].id);
+  const twice = { signs: [...edited.signs, ...p.signs], versions: [...all.versions, ...p.versions], pictures: all.pictures };
+  assert.deepEqual(count(planRestore(got, twice)), [0, 0, 0]);
+  await assert.rejects(unpackBackup(file.slice(0, file.size - 9)), /damaged/);
+});
+
 // 7x7 cream paper with a black ring, cream inside.
 function ring() {
   const d = new Uint8ClampedArray(7 * 7 * 4);

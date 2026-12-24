@@ -178,6 +178,13 @@ export function render(g, s, layers, opts = {}) {
   return boxes;
 }
 
+/** Colour running `by` units past a shaped board's whole outline, so it can be cut out by hand without white slivers. */
+export function drawBleed(g, s, by) {
+  const b = s.board, ring = (color) => { g.fillStyle = g.strokeStyle = color; g.lineWidth = by * 2; g.lineJoin = 'miter'; boardPath(g, b.shape, 0); g.fill(); g.stroke(); };
+  ring(b.edgeW ? b.edgeC : b.color);
+  if (!b.edgeW && s.band.on) { g.save(); g.beginPath(); g.rect(-by, -by, W + 2 * by, s.band.h + by); g.clip(); ring(s.band.color); g.restore(); }
+}
+
 export function renderToCanvas(s, layers, width, bg) {
   const c = document.createElement('canvas'); c.width = Math.round(width); c.height = Math.round(width * H / W);
   const g = c.getContext('2d'); if (bg) { g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height); }

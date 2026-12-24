@@ -63,6 +63,7 @@
 <dialog id="signs" aria-labelledby="signsT">
   <div class="dhead"><h2 id="signsT">My signs</h2><form method="dialog"><button>Close</button></form></div>
   <div class="buttons"><button id="newSign" class="main">New sign</button><button id="copySign">Duplicate this one</button><button id="openFile">Open a sign file</button></div>
+  <div class="buttons"><button id="backup">Back up everything</button><button id="restore">Restore a backup</button></div>
   <p class="note">Download a sign to send it to someone. They can open the file here and carry on editing.</p>
   <p class="note" id="signsNote" role="status"></p>
   <div class="cards" id="signCards"></div>
@@ -75,6 +76,11 @@
 <dialog id="print" aria-labelledby="printT">
   <div class="dhead"><h2 id="printT">Print</h2><form method="dialog"><button>Close</button></form></div>
   <form id="printForm">
+    <fieldset><legend>Which signs</legend>
+      <label><input type="radio" name="which" value="this" checked> This one</label>
+      <label><input type="radio" name="which" value="all"> All my signs, in one PDF</label>
+      <label><input type="radio" name="which" value="each"> All my signs, a PDF each (in a zip)</label>
+    </fieldset>
     <fieldset><legend>Sign size</legend>
       <label><input type="radio" name="size" value="A4"> A4 (21 × 30 cm)</label>
       <label><input type="radio" name="size" value="A3" checked> A3 (30 × 42 cm)</label>

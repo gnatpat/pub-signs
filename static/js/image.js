@@ -323,6 +323,15 @@ export function keepMasked(art, mask) {
   return c;
 }
 
+/** Everything render() needs for a sign that is not open in the editor. Same steps as the editor takes. */
+export function composeLayers({ pic: p }, { src, back, erase, out, keep, cover }) {
+  if (!src) return { backdrop: back };
+  const done = process(cover ? covered(src, cover) : src, p, keep), art = cutOut(done, erase);
+  const free = p.skip ? tidyEdge(cutOut(withoutBackground(done, p.skip, p.spots, keep), erase), p.smooth) : art, painted = out && keepMasked(free, out);
+  const shape = p.escape === 'all' ? free : p.escape === 'paint' ? painted : null;
+  return { backdrop: back, art, free, out: painted, edgeIn: p.cutW && p.cutIn ? outlineOf(art, p) : null, edgeOut: shape && p.cutW ? outlineOf(shape, p) : null, picW: src.width, size: [art.width, art.height] };
+}
+
 /** A tint over everything in the picture that counts as background. */
 export function backgroundMarks(src, kept) {
   const c = cutOut(src, null), g = c.getContext('2d');

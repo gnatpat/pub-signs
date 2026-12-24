@@ -1,10 +1,11 @@
 import { W, H, FONTS, STYLES, newSign, merge, applyStyle } from './sign.js';
 import * as pics from './image.js';
-import { render, renderToCanvas, frameBox, settle } from './render.js';
+import { render, renderToCanvas, drawBleed, frameBox, settle } from './render.js';
 import { SIZES, DPI, tile, pdf } from './print.js';
 import * as store from './store.js';
 import { shuffle } from './shuffle.js';
 import { packSign, unpackSign } from './signfile.js';
+import { packBackup, unpackBackup, isBackup, planRestore, zip } from './backup.js';
 import { EXAMPLES } from './examples.js';
 
 const $ = (id) => document.getElementById(id);
@@ -104,11 +105,14 @@ function save() {
 async function flush() { if (saveTimer) await save(); else await saving; }
 
 async function maskCanvas(blob) { if (!blob) return null; const c = await pics.loadPicture(blob); maskBlobs.set(c, blob); return c; }
-async function load(data) {
+/** A saved sign's settings and its pictures and masks, opened up. */
+async function unpacked(data) {
   const [picture, e, o, k, c, b] = await Promise.all([data.picture ? pics.loadPicture(data.picture) : null, maskCanvas(data.erase), maskCanvas(data.out), maskCanvas(data.keep), maskCanvas(data.cover), data.backdrop ? pics.loadPicture(data.backdrop) : null]);
-  sign = merge(newSign(), data.sign); src = picture; srcBlob = data.picture; back = b; backBlob = data.backdrop || null; erase = e; out = o; keep = k; cover = c;
-  if (o && data.sign.pic.skip === undefined) sign.pic.skip = 0; // painted before backgrounds could be skipped
+  const s = merge(newSign(), data.sign);
+  if (o && data.sign.pic.skip === undefined) s.pic.skip = 0; // painted before backgrounds could be skipped
+  return { sign: s, src: picture, back: b, erase: e, out: o, keep: k, cover: c };
 }
+async function load(data) { ({ sign, src, back, erase, out, keep, cover } = await unpacked(data)); srcBlob = data.picture; backBlob = data.backdrop || null; }
 function begin() { undo = []; redo = []; last = snap(); historyButtons(); setZoom(1); setTool(resting()); rebuild(); sync(); }
 async function openSign(rec) { await flush(); await load(rec.data); id = rec.id; localStorage.setItem('pub-sign:last', id); begin(); $('status').textContent = 'Saved in this browser'; }
 async function startNew() { await flush(); id = store.uid(); sign = newSign(); src = srcBlob = back = backBlob = erase = out = keep = cover = null; begin(); await save(); }
@@ -130,7 +134,7 @@ async function addPicture(file, name = file.name) {
 }
 /** Add files to the library. A single one goes straight onto the sign. */
 async function takeFiles(files) {
-  const shared = files.find((f) => f.name.endsWith('.pubsign'));
+  const shared = files.find((f) => /\.pubsigns?$/.test(f.name));
   if (shared) return openFile(shared);
   if (!files.length) return;
   const use = choosing === 'backdrop' ? useBackdrop : usePicture;
@@ -185,7 +189,7 @@ function fit(how) {
 $('choose').onclick = () => showLibrary(); $('addPicture').onclick = () => $('file').click();
 $('file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; takeFiles(f); };
 addEventListener('dragover', (e) => e.preventDefault());
-addEventListener('drop', (e) => { e.preventDefault(); takeFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/') || f.name.endsWith('.pubsign'))); });
+addEventListener('drop', (e) => { e.preventDefault(); takeFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/') || /\.pubsigns?$/.test(f.name))); });
 addEventListener('paste', (e) => { const f = [...e.clipboardData.files].filter((x) => x.type.startsWith('image/')); if (f.length) { e.preventDefault(); takeFiles(f); } });
 
 // ---- Tools
@@ -444,6 +448,7 @@ async function showSigns() {
 /** Open a sign someone sent, as a new sign of your own. */
 async function openFile(file) {
   try {
+    if (await isBackup(file)) { await restoreBackup(file); return; }
     const data = await unpackSign(file);
     await flush(); await load(data);
     id = store.uid(); begin(); await save();
@@ -451,6 +456,13 @@ async function openFile(file) {
     if (data.backdrop) await addPicture(data.backdrop, `${title()} backdrop`);
     $('signs').close(); hint(`Opened “${title()}” as a new sign.`);
   } catch (e) { console.error(e); const m = e.message || 'That sign could not be opened.'; $('signsNote').textContent = m; hint(m); }
+}
+const everything = async () => { await flush(); return { signs: await store.listSigns(), versions: await store.allVersions(), pictures: await store.listPictures() }; };
+async function restoreBackup(file) {
+  const add = planRestore(await unpackBackup(file), await everything());
+  await store.addAll(add); await showSigns();
+  const some = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`, n = add.signs.length + add.versions.length + add.pictures.length;
+  $('signsNote').textContent = n ? `Added ${some(add.signs.length, 'sign')}, ${some(add.versions.length, 'saved version')} and ${some(add.pictures.length, 'picture')}.` : 'Everything in that backup is already here.';
 }
 async function showVersions() {
   const list = await store.listVersions(id);
@@ -461,20 +473,27 @@ async function showVersions() {
 }
 async function keepVersion(label) { await store.putVersion({ id: store.uid(), signId: id, at: Date.now(), label, ...await pack() }); }
 $('openSigns').onclick = showSigns; $('openVersions').onclick = showVersions;
-$('openFile').onclick = () => $('signFile').click();
+$('openFile').onclick = $('restore').onclick = () => $('signFile').click();
+$('backup').onclick = async () => {
+  $('backup').disabled = true; $('signsNote').textContent = 'Making your backup…';
+  try { download(await packBackup(await everything()), `pub-signs-backup-${new Date().toLocaleDateString('en-CA')}.pubsigns`); $('signsNote').textContent = 'Backup downloaded. Keep it somewhere safe.'; } catch (e) { console.error(e); $('signsNote').textContent = `The backup didn’t work: ${e.message}`; }
+  $('backup').disabled = false;
+};
 $('signFile').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) openFile(f); };
 $('newSign').onclick = async () => { await startNew(); $('signs').close(); };
 $('copySign').onclick = async () => { await flush(); id = store.uid(); undo = []; redo = []; historyButtons(); await save(); $('signs').close(); hint('This is the copy. The original is in My signs.'); };
 $('versionForm').onsubmit = async (e) => { e.preventDefault(); await keepVersion($('versionLabel').value.trim() || title()); $('versionLabel').value = ''; showVersions(); };
 
 // ---- Printing
-const choice = () => ({ size: $('printForm').elements.size.value, how: $('printForm').elements.how.value });
+const choice = () => ({ which: $('printForm').elements.which.value, size: $('printForm').elements.size.value, how: $('printForm').elements.how.value });
 function printNote() {
-  const { size, how } = choice(), [w, h] = SIZES[size], bits = [];
-  if (how === 'tiles') { const t = tile(w, h); bits.push(`${t.sheets.length} sheets of A4, ${t.pageW > t.pageH ? 'landscape' : 'portrait'}. Print at 100% (“actual size”), trim along the grey lines, and overlap by 1 cm.`); }
+  const { size, how, which } = choice(), [w, h] = SIZES[size], bits = [];
+  $('makePng').hidden = which !== 'this'; $('makePdf').textContent = which === 'each' ? 'Download PDFs' : 'Download PDF';
+  if (how === 'tiles') { const t = tile(w, h); bits.push(`${t.sheets.length} sheets of A4${which === 'this' ? '' : ' for each sign'}, ${t.pageW > t.pageH ? 'landscape' : 'portrait'}. Print at 100% (“actual size”), trim along the grey lines, and overlap by 1 cm.`); }
   if (how === 'home') bits.push(`Needs ${size} paper in your printer.`);
   if (how === 'shop') bits.push(`Ask for ${size}, full bleed, trimmed. Matt paper or card suits a painted sign.`);
-  if (src) { const dpi = Math.round(src.width / (sign.pic.w / W * w / 25.4)); if (dpi < 100) bits.push(`Your picture is only ${dpi} dots per inch at this size, so it may look soft up close.`); }
+  if (which !== 'this') bits.push('This can take a while with lots of signs.');
+  if (src && which === 'this') { const dpi = Math.round(src.width / (sign.pic.w / W * w / 25.4)); if (dpi < 100) bits.push(`Your picture is only ${dpi} dots per inch at this size, so it may look soft up close.`); }
   $('printNote').textContent = bits.join(' ');
 }
 $('printForm').onchange = printNote;
@@ -483,30 +502,52 @@ function download(blob, name) { const a = el('a', { href: URL.createObjectURL(bl
 const file = (s) => title(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pub-sign';
 const jpeg = async (c) => new Uint8Array(await (await toBlob(c, 'image/jpeg', 0.93)).arrayBuffer());
 
-async function makePdf() {
+/** One sign's pages, at the chosen size. */
+async function pagesFor(s, l) {
   const { size, how } = choice(), [w, h] = SIZES[size], k = DPI[size] / 25.4;
-  const full = renderToCanvas(sign, layers(), w * k, '#fff');
+  const shaped = how === 'shop' && s.board.shape !== 'rect', full = renderToCanvas(s, l, w * k, shaped ? null : '#fff');
   if (how === 'tiles') {
     const t = tile(w, h), m = t.margin, pages = [];
-    for (const s of t.sheets) {
-      const c = pics.canvas(s.w * k, s.h * k); c.getContext('2d').drawImage(full, -s.x * k, -s.y * k, w * k, h * k);
-      const x2 = m + s.w, y2 = m + s.h, lines = [];
+    for (const p of t.sheets) {
+      const c = pics.canvas(p.w * k, p.h * k); c.getContext('2d').drawImage(full, -p.x * k, -p.y * k, w * k, h * k);
+      const x2 = m + p.w, y2 = m + p.h, lines = [];
       if (t.sheets.length > 1) for (const [x, y, sx, sy] of [[m, m, -1, -1], [x2, m, 1, -1], [m, y2, -1, 1], [x2, y2, 1, 1]]) lines.push([x + sx, y, x + sx * 6, y], [x, y + sy, x, y + sy * 6]);
-      pages.push({ w: t.pageW, h: t.pageH, lines, images: [{ jpeg: await jpeg(c), px: c.width, py: c.height, x: m, y: m, w: s.w, h: s.h }], labels: [{ text: `Row ${s.row} of ${t.rows}, column ${s.col} of ${t.cols}`, x: m + 10, y: 6.5 }] });
+      pages.push({ w: t.pageW, h: t.pageH, lines, images: [{ jpeg: await jpeg(c), px: c.width, py: c.height, x: m, y: m, w: p.w, h: p.h }], labels: [{ text: `${title(s)} - row ${p.row} of ${t.rows}, column ${p.col} of ${t.cols}`, x: m + 10, y: 6.5 }] });
     }
-    return pdf(pages);
+    return pages;
   }
   if (how === 'home') {
     const f = Math.min((w - 10) / w, (h - 10) / h);
-    return pdf([{ w, h, images: [{ jpeg: await jpeg(full), px: full.width, py: full.height, x: w * (1 - f) / 2, y: h * (1 - f) / 2, w: w * f, h: h * f }] }]);
+    return [{ w, h, images: [{ jpeg: await jpeg(full), px: full.width, py: full.height, x: w * (1 - f) / 2, y: h * (1 - f) / 2, w: w * f, h: h * f }] }];
   }
-  // Bleed: a slightly stretched copy underneath carries each edge's own colour past the trim.
+  // Bleed: on a rectangle, a slightly stretched copy underneath carries each edge's own colour past the trim.
+  // Other shapes get cut round their outline, so theirs follows it.
   const b = 3, c = pics.canvas((w + 2 * b) * k, (h + 2 * b) * k), g = c.getContext('2d');
-  g.drawImage(full, 0, 0, c.width, c.height); g.drawImage(full, b * k, b * k, w * k, h * k);
-  return pdf([{ w: w + 2 * b, h: h + 2 * b, images: [{ jpeg: await jpeg(c), px: c.width, py: c.height, x: 0, y: 0, w: w + 2 * b, h: h + 2 * b }] }]);
+  if (shaped) { const u = w * k / W; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.save(); g.translate(b * k, b * k); g.scale(u, u); drawBleed(g, s, b * W / w); g.restore(); } else g.drawImage(full, 0, 0, c.width, c.height);
+  g.drawImage(full, b * k, b * k, w * k, h * k);
+  return [{ w: w + 2 * b, h: h + 2 * b, images: [{ jpeg: await jpeg(c), px: c.width, py: c.height, x: 0, y: 0, w: w + 2 * b, h: h + 2 * b }] }];
+}
+/** Every saved sign in turn, ready to draw. */
+async function eachSign(fn) {
+  await flush(); const list = await store.listSigns();
+  for (const [n, r] of list.entries()) {
+    $('printNote').textContent = `Making ${n + 1} of ${list.length}: ${title(r.data.sign)}…`;
+    const o = await unpacked(r.data); settle(ruler, o.sign); await fn(o.sign, pics.composeLayers(o.sign, o));
+  }
+}
+async function printAll(which) {
+  const { size, how } = choice(), pages = [], files = [], names = new Set();
+  await eachSign(async (s, l) => {
+    const p = await pagesFor(s, l);
+    if (which === 'all') { pages.push(...p); return; }
+    let name = file(s); for (let n = 2; names.has(name); n++) name = `${file(s)}-${n}`;
+    names.add(name); files.push([`${name}-${size}-${how}.pdf`, pdf(p)]);
+  });
+  if (which === 'all') download(pdf(pages), `pub-signs-${size}-${how}.pdf`); else download(await zip(files), `pub-signs-${size}-${how}.zip`);
+  printNote();
 }
 async function busy(b, fn) { const t = b.textContent; b.disabled = true; b.textContent = 'Making it…'; await new Promise((r) => setTimeout(r, 40)); try { await fn(); } catch (e) { console.error(e); $('printNote').textContent = `That didn’t work: ${e.message}. Try a smaller size.`; } finally { b.disabled = false; b.textContent = t; } }
-$('printForm').onsubmit = (e) => { e.preventDefault(); busy($('makePdf'), async () => download(await makePdf(), `${file()}-${choice().size}-${choice().how}.pdf`)); };
+$('printForm').onsubmit = (e) => { e.preventDefault(); busy($('makePdf'), async () => (choice().which === 'this' ? download(pdf(await pagesFor(sign, layers())), `${file()}-${choice().size}-${choice().how}.pdf`) : printAll(choice().which))); };
 $('makePng').onclick = () => busy($('makePng'), async () => { const { size } = choice(); download(await toBlob(renderToCanvas(sign, layers(), SIZES[size][0] * DPI[size] / 25.4), 'image/png'), `${file()}-${size}.png`); });
 
 // ---- Start
