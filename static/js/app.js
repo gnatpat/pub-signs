@@ -108,7 +108,7 @@ async function load(data) {
   sign = merge(newSign(), data.sign); src = picture; srcBlob = data.picture; erase = e; out = o; keep = k; cover = c;
   if (o && data.sign.pic.skip === undefined) sign.pic.skip = 0; // painted before backgrounds could be skipped
 }
-function begin() { undo = []; redo = []; last = snap(); historyButtons(); setZoom(1); setTool('move'); rebuild(); sync(); }
+function begin() { undo = []; redo = []; last = snap(); historyButtons(); setZoom(1); setTool(resting()); rebuild(); sync(); }
 async function openSign(rec) { await flush(); await load(rec.data); id = rec.id; localStorage.setItem('pub-sign:last', id); begin(); $('status').textContent = 'Saved in this browser'; }
 async function startNew() { await flush(); id = store.uid(); sign = newSign(); src = srcBlob = erase = out = keep = cover = null; begin(); await save(); }
 
@@ -175,6 +175,7 @@ addEventListener('paste', (e) => { const f = [...e.clipboardData.files].filter((
 
 // ---- Tools
 const HINTS = {
+  lock: 'Locked: nothing on the sign will move. Scroll to zoom in, then drag to look around.',
   move: 'Drag the picture or the words. Scroll or pinch to resize the picture.',
   out: 'Paint over the parts that should burst out of the frame. Scroll to zoom, hold space and drag to look around.',
   spot: 'Pink is what counts as background. Click an area to add it, or adjust the slider.',
@@ -185,11 +186,17 @@ const HINTS = {
   fix: 'Paint back parts of the picture you removed by hand.',
 };
 function hint(t) { $('hint').textContent = t; }
+/** The tool to come back to: Lock stays on until Move is chosen. */
+const resting = () => (localStorage.getItem('pub-sign:locked') ? 'lock' : 'move');
 function setTool(t) {
   tool = t; document.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === t));
-  $('brushRow').hidden = t === 'move' || t === 'spot'; $('skipRow').hidden = !['out', 'in', 'spot', 'keep'].includes(t); $('cursor').hidden = true; view.classList.toggle('brush', t !== 'move' && t !== 'spot'); view.style.cursor = t === 'spot' ? 'crosshair' : ''; hint(HINTS[t]); draw();
+  $('brushRow').hidden = ['lock', 'move', 'spot'].includes(t); $('skipRow').hidden = !['out', 'in', 'spot', 'keep'].includes(t); $('cursor').hidden = true; view.classList.toggle('brush', !['lock', 'move', 'spot'].includes(t)); view.style.cursor = { spot: 'crosshair', lock: 'grab' }[t] || ''; hint(HINTS[t]); draw();
 }
-document.querySelectorAll('[data-tool]').forEach((b) => { b.onclick = () => (src || b.dataset.tool === 'move' ? setTool(b.dataset.tool) : hint('Choose a picture first.')); });
+document.querySelectorAll('[data-tool]').forEach((b) => { b.onclick = () => {
+    const t = b.dataset.tool;
+    if (t === 'lock') localStorage.setItem('pub-sign:locked', '1'); else if (t === 'move') localStorage.removeItem('pub-sign:locked');
+    if (src || t === 'move' || t === 'lock') setTool(t); else hint('Choose a picture first.');
+  }; });
 
 const at = (e) => { const r = view.getBoundingClientRect(); const k = W / (fitW * zoomBy); return { x: (e.clientX - r.left - pan.x) * k, y: (e.clientY - r.top - pan.y) * k }; };
 /** Magnify the view, keeping the sign still under a screen point (the middle, if none is given). */
@@ -246,6 +253,7 @@ view.onpointerdown = (e) => {
   view.setPointerCapture(e.pointerId); const p = at(e); ptrs.set(e.pointerId, p); touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   // A second finger means "zoom the view", so drop the stroke the first finger started.
   if (tool !== 'move' && ptrs.size === 2) { if (drag && drag.mask) { ({ out, erase, keep, cover } = drag.before); sign.pic.escape = drag.before.escape; buildArt(); draw(); } drag = { pinch: true }; return; }
+  if (tool === 'lock') { drag = { look: { x: e.clientX - pan.x, y: e.clientY - pan.y } }; return; }
   if (tool === 'spot') { if (src) drag = { spot: p }; return; }
   if (tool === 'move') { if (ptrs.size === 1) { const k = hit(p); drag = { obj: k ? sign.words[k] : src ? sign.pic : null, words: !!k, p }; if (drag.obj) Object.assign(drag, { ox: drag.obj.x, oy: drag.obj.y }); } return; }
   if (!src || drag) return;
@@ -267,7 +275,8 @@ view.onpointermove = (e) => {
     const m0 = middle(); touches.set(e.pointerId, { x: e.clientX, y: e.clientY }); const m1 = middle();
     pan.x += m1.x - m0.x; pan.y += m1.y - m0.y; setZoom(zoomBy * m1.d / m0.d, m1); return;
   }
-  if (tool === 'spot' || spaceDown) return;
+  if (drag && drag.look) { pan = { x: e.clientX - drag.look.x, y: e.clientY - drag.look.y }; draw(); return; }
+  if (tool === 'spot' || tool === 'lock' || spaceDown) return;
   const p = at(e);
   if (tool !== 'move') { const d = $('brush').value * fitW / W, c = $('cursor'); c.hidden = false; Object.assign(c.style, { left: `${e.clientX}px`, top: `${e.clientY}px`, width: `${d}px`, height: `${d}px` }); }
   else if (!drag) view.style.cursor = hit(p) || src ? 'move' : 'default';
@@ -415,7 +424,7 @@ async function openFile(file) {
 async function showVersions() {
   const list = await store.listVersions(id);
   $('versionCards').replaceChildren(...list.map((v) => el('div', { className: 'card' }, thumb(v.thumb), el('strong', { textContent: v.label }), el('small', { textContent: when(v.at) }),
-    el('div', { className: 'buttons' }, btn('Go back to this', async () => { await keepVersion(`Before going back to “${v.label}”`); await load(v.data); setTool('move'); rebuild(); sync(); commit(); $('versions').close(); }), deleter(async () => { await store.deleteVersion(v.id); showVersions(); })))));
+    el('div', { className: 'buttons' }, btn('Go back to this', async () => { await keepVersion(`Before going back to “${v.label}”`); await load(v.data); setTool(resting()); rebuild(); sync(); commit(); $('versions').close(); }), deleter(async () => { await store.deleteVersion(v.id); showVersions(); })))));
   if (!list.length) $('versionCards').append(el('p', { className: 'note', textContent: 'None yet. Save one before trying something daft.' }));
   if (!$('versions').open) $('versions').showModal();
 }
