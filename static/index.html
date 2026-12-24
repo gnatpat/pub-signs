@@ -86,11 +86,13 @@
       <label><input type="radio" name="size" value="A3" checked> A3 (30 × 42 cm)</label>
       <label><input type="radio" name="size" value="A2"> A2 (42 × 59 cm)</label>
       <label><input type="radio" name="size" value="A1"> A1 (59 × 84 cm)</label>
+      <label><input type="radio" name="size" value="11x17"> US 11 × 17 inch paper</label>
+      <label><input type="radio" name="size" value="18x24"> US 18 × 24 inch paper</label>
     </fieldset>
     <fieldset><legend>Printed by</legend>
-      <label><input type="radio" name="how" value="shop" checked> Print shop: one page, with 3 mm bleed to trim off</label>
-      <label><input type="radio" name="how" value="home"> My printer: one page, with a white margin</label>
-      <label><input type="radio" name="how" value="tiles"> My printer: A4 sheets to tape together</label>
+      <label><input type="radio" name="how" value="shop" checked> Print to the edge: one page, with 3 mm bleed to trim off</label>
+      <label><input type="radio" name="how" value="home"> White border: one page, for shops and printers that can’t reach the edge</label>
+      <label><input type="radio" name="how" value="tiles"> A4 sheets to tape together</label>
     </fieldset>
     <p class="note" id="printNote"></p>
     <div class="buttons"><button class="main" id="makePdf">Download PDF</button><button type="button" id="makePng">Download PNG</button></div>

@@ -1,6 +1,16 @@
 // Paper sizes in mm, the taped-together layout, and a small PDF writer.
-export const SIZES = { A4: [210, 297], A3: [297, 420], A2: [420, 594], A1: [594, 841] };
-export const DPI = { A4: 300, A3: 300, A2: 200, A1: 150 };
+const RATIO = 1.414; // height over width of a sign
+export const SIZES = { A4: [210, 297], A3: [297, 420], A2: [420, 594], A1: [594, 841], '11x17': [279.4, 431.8], '18x24': [457.2, 609.6] };
+export const DPI = { A4: 300, A3: 300, A2: 200, A1: 150, '11x17': 300, '18x24': 200 };
+/** White border, in mm, for printers that cannot reach the edge. Staples needs 0.24 in (6.1 mm). */
+export const BORDER = 6.5;
+/** Where a sign goes on its paper with a white border all round: as big as fits, in the middle. */
+export function bordered(size) {
+  const [pw, ph] = SIZES[size], w = Math.min(pw - 2 * BORDER, (ph - 2 * BORDER) / RATIO), h = w * RATIO;
+  return { pw, ph, w, h, x: (pw - w) / 2, y: (ph - h) / 2 };
+}
+/** The finished sign's size in mm. A sizes match its shape; US paper does not, so there it is the bordered size. */
+export function signSize(size) { if (size[0] === 'A') return SIZES[size]; const { w, h } = bordered(size); return [w, h]; }
 const MARGIN = 10, OVERLAP = 10;
 
 /** Fewest A4 sheets covering w×h mm. Neighbouring sheets repeat a strip for gluing. */

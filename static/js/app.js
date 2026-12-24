@@ -1,7 +1,7 @@
 import { W, H, FONTS, STYLES, newSign, merge, applyStyle } from './sign.js';
 import * as pics from './image.js';
 import { render, renderToCanvas, drawBleed, frameBox, settle } from './render.js';
-import { SIZES, DPI, tile, pdf } from './print.js';
+import { DPI, signSize, bordered, tile, pdf } from './print.js';
 import * as store from './store.js';
 import { shuffle } from './shuffle.js';
 import { packSign, unpackSign } from './signfile.js';
@@ -487,11 +487,11 @@ $('versionForm').onsubmit = async (e) => { e.preventDefault(); await keepVersion
 // ---- Printing
 const choice = () => ({ which: $('printForm').elements.which.value, size: $('printForm').elements.size.value, how: $('printForm').elements.how.value });
 function printNote() {
-  const { size, how, which } = choice(), [w, h] = SIZES[size], bits = [];
+  const { size, how, which } = choice(), [w, h] = signSize(size), us = size[0] !== 'A', bits = [];
   $('makePng').hidden = which !== 'this'; $('makePdf').textContent = which === 'each' ? 'Download PDFs' : 'Download PDF';
   if (how === 'tiles') { const t = tile(w, h); bits.push(`${t.sheets.length} sheets of A4${which === 'this' ? '' : ' for each sign'}, ${t.pageW > t.pageH ? 'landscape' : 'portrait'}. Print at 100% (“actual size”), trim along the grey lines, and overlap by 1 cm.`); }
-  if (how === 'home') bits.push(`Needs ${size} paper in your printer.`);
-  if (how === 'shop') bits.push(`Ask for ${size}, full bleed, trimmed. Matt paper or card suits a painted sign.`);
+  if (how === 'home') { const b = bordered(size), inch = (mm) => (mm / 25.4).toFixed(1); bits.push(`Print on ${us ? size.replace('x', ' × ') + ' inch' : size} paper at 100% (“actual size”), then trim off the white. Each sign comes out ${us ? `${inch(b.w)} × ${inch(b.h)} inches` : `${Math.round(b.w / 10)} × ${Math.round(b.h / 10)} cm`}.`); }
+  if (how === 'shop') bits.push(`Ask for ${us ? `${(w / 25.4).toFixed(1)} × ${(h / 25.4).toFixed(1)} inches` : size}, full bleed, trimmed. If they can’t print to the edge, choose the white border instead. Matt paper or card suits a painted sign.`);
   if (which !== 'this') bits.push('This can take a while with lots of signs.');
   if (src && which === 'this') { const dpi = Math.round(src.width / (sign.pic.w / W * w / 25.4)); if (dpi < 100) bits.push(`Your picture is only ${dpi} dots per inch at this size, so it may look soft up close.`); }
   $('printNote').textContent = bits.join(' ');
@@ -504,7 +504,7 @@ const jpeg = async (c) => new Uint8Array(await (await toBlob(c, 'image/jpeg', 0.
 
 /** One sign's pages, at the chosen size. */
 async function pagesFor(s, l) {
-  const { size, how } = choice(), [w, h] = SIZES[size], k = DPI[size] / 25.4;
+  const { size, how } = choice(), [w, h] = signSize(size), k = DPI[size] / 25.4;
   const shaped = how === 'shop' && s.board.shape !== 'rect', full = renderToCanvas(s, l, w * k, shaped ? null : '#fff');
   if (how === 'tiles') {
     const t = tile(w, h), m = t.margin, pages = [];
@@ -517,8 +517,8 @@ async function pagesFor(s, l) {
     return pages;
   }
   if (how === 'home') {
-    const f = Math.min((w - 10) / w, (h - 10) / h);
-    return [{ w, h, images: [{ jpeg: await jpeg(full), px: full.width, py: full.height, x: w * (1 - f) / 2, y: h * (1 - f) / 2, w: w * f, h: h * f }] }];
+    const b = bordered(size);
+    return [{ w: b.pw, h: b.ph, images: [{ jpeg: await jpeg(full), px: full.width, py: full.height, x: b.x, y: b.y, w: b.w, h: b.h }] }];
   }
   // Bleed: on a rectangle, a slightly stretched copy underneath carries each edge's own colour past the trim.
   // Other shapes get cut round their outline, so theirs follows it.
@@ -548,7 +548,7 @@ async function printAll(which) {
 }
 async function busy(b, fn) { const t = b.textContent; b.disabled = true; b.textContent = 'Making it…'; await new Promise((r) => setTimeout(r, 40)); try { await fn(); } catch (e) { console.error(e); $('printNote').textContent = `That didn’t work: ${e.message}. Try a smaller size.`; } finally { b.disabled = false; b.textContent = t; } }
 $('printForm').onsubmit = (e) => { e.preventDefault(); busy($('makePdf'), async () => (choice().which === 'this' ? download(pdf(await pagesFor(sign, layers())), `${file()}-${choice().size}-${choice().how}.pdf`) : printAll(choice().which))); };
-$('makePng').onclick = () => busy($('makePng'), async () => { const { size } = choice(); download(await toBlob(renderToCanvas(sign, layers(), SIZES[size][0] * DPI[size] / 25.4), 'image/png'), `${file()}-${size}.png`); });
+$('makePng').onclick = () => busy($('makePng'), async () => { const { size } = choice(); download(await toBlob(renderToCanvas(sign, layers(), signSize(size)[0] * DPI[size] / 25.4), 'image/png'), `${file()}-${size}.png`); });
 
 // ---- Start
 $('undo').onclick = () => { commit(); step(undo, redo); }; $('redo').onclick = () => { commit(); step(redo, undo); };

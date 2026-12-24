@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { coverUp, harden, knockOutPaper, clearSpot, flatten, recolour } from '../static/js/image.js';
-import { tile, pdf, SIZES } from '../static/js/print.js';
+import { tile, pdf, SIZES, bordered } from '../static/js/print.js';
 import { newSign, applyStyle, STYLES, FONTS } from '../static/js/sign.js';
 
 import { packSign, unpackSign } from '../static/js/signfile.js';
@@ -131,6 +131,13 @@ test('sheets cover the whole sign, overlap, and stay inside the printable area',
     assert.ok(Math.abs(last.x + last.w - w) < 1e-6 && Math.abs(last.y + last.h - h) < 1e-6);
     for (const s of t.sheets) assert.ok(s.w > 0 && s.h > 0 && s.w <= t.pageW - 20 && s.h <= t.pageH - 20);
     if (t.cols > 1) assert.equal(t.sheets[0].x + t.sheets[0].w - t.sheets[1].x, t.overlap);
+  }
+});
+test('bordered signs keep their shape and clear a 0.24 inch border on every paper', () => {
+  for (const size in SIZES) {
+    const b = bordered(size);
+    assert.ok(b.x > 6.2 && b.y > 6.2, size); assert.ok(Math.abs(b.h / b.w - 1.414) < 1e-9);
+    assert.ok(Math.abs(2 * b.x + b.w - b.pw) < 1e-9 && Math.abs(2 * b.y + b.h - b.ph) < 1e-9);
   }
 });
 test('pdf offsets point at their objects', async () => {
