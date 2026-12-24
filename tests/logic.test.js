@@ -65,6 +65,17 @@ test('a backup holds everything, stores shared pictures once, and restores witho
   await assert.rejects(unpackBackup(file.slice(0, file.size - 9)), /damaged/);
 });
 
+import { gridFor, arrange } from '../static/js/gallery.js';
+
+test('galleries are tidy grids, with signs that never overlap or spill out', () => {
+  const grids = { 1: '1x1', 2: '2x1', 3: '3x1', 4: '2x2', 5: '3x2', 6: '3x2', 8: '4x2', 9: '3x3', 12: '4x3' };
+  for (const n in grids) { const g = gridFor(Number(n)); assert.equal(`${g.cols}x${g.rows}`, grids[n]); }
+  for (let n = 1; n <= 20; n++) {
+    const { width, height, places } = arrange(n, 100, 10); assert.equal(places.length, n);
+    for (const [i, p] of places.entries()) { assert.ok(p.x >= 10 && p.y >= 10 && p.x + 110 <= width && p.y + 151 <= height); for (const q of places.slice(0, i)) assert.ok(Math.abs(p.x - q.x) >= 110 || Math.abs(p.y - q.y) >= 151); }
+  }
+});
+
 // 7x7 cream paper with a black ring, cream inside.
 function ring() {
   const d = new Uint8ClampedArray(7 * 7 * 4);

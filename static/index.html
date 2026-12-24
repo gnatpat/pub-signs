@@ -63,10 +63,19 @@
 <dialog id="signs" aria-labelledby="signsT">
   <div class="dhead"><h2 id="signsT">My signs</h2><form method="dialog"><button>Close</button></form></div>
   <div class="buttons"><button id="newSign" class="main">New sign</button><button id="copySign">Duplicate this one</button><button id="openFile">Open a sign file</button></div>
-  <div class="buttons"><button id="backup">Back up everything</button><button id="restore">Restore a backup</button></div>
+  <div class="buttons"><button id="backup">Back up everything</button><button id="restore">Restore a backup</button><button id="openGallery">Make a gallery</button></div>
   <p class="note">Download a sign to send it to someone. They can open the file here and carry on editing.</p>
   <p class="note" id="signsNote" role="status"></p>
   <div class="cards" id="signCards"></div>
+</dialog>
+<dialog id="gallery" aria-labelledby="galleryT">
+  <div class="dhead"><h2 id="galleryT">Gallery</h2><form method="dialog"><button>Close</button></form></div>
+  <img id="galleryPreview" alt="Your chosen signs together" hidden>
+  <p class="note" id="galleryNote" role="status"></p>
+  <div class="buttons"><button id="copyGallery" class="main" disabled>Copy picture</button><button id="saveGallery" disabled>Download PNG</button>
+    <label>Background <select id="galleryBack"><option value="#ffffff">White</option><option value="#b9c4bd">Soft green</option><option value="#18221e">Dark</option><option value="">None</option></select></label></div>
+  <div class="buttons"><button id="galleryAll">Tick all</button><button id="galleryNone">Untick all</button></div>
+  <div class="cards" id="galleryCards"></div>
 </dialog>
 <dialog id="versions" aria-labelledby="versionsT">
   <div class="dhead"><h2 id="versionsT">Versions of this sign</h2><form method="dialog"><button>Close</button></form></div>

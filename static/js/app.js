@@ -4,6 +4,7 @@ import { render, renderToCanvas, drawBleed, frameBox, settle } from './render.js
 import { DPI, signSize, bordered, tile, pdf } from './print.js';
 import * as store from './store.js';
 import { shuffle } from './shuffle.js';
+import { drawGallery, gridFor } from './gallery.js';
 import { packSign, unpackSign } from './signfile.js';
 import { packBackup, unpackBackup, isBackup, planRestore, zip } from './backup.js';
 import { EXAMPLES } from './examples.js';
@@ -549,6 +550,48 @@ async function printAll(which) {
 async function busy(b, fn) { const t = b.textContent; b.disabled = true; b.textContent = 'Making it…'; await new Promise((r) => setTimeout(r, 40)); try { await fn(); } catch (e) { console.error(e); $('printNote').textContent = `That didn’t work: ${e.message}. Try a smaller size.`; } finally { b.disabled = false; b.textContent = t; } }
 $('printForm').onsubmit = (e) => { e.preventDefault(); busy($('makePdf'), async () => (choice().which === 'this' ? download(pdf(await pagesFor(sign, layers())), `${file()}-${choice().size}-${choice().how}.pdf`) : printAll(choice().which))); };
 $('makePng').onclick = () => busy($('makePng'), async () => { const { size } = choice(); download(await toBlob(renderToCanvas(sign, layers(), signSize(size)[0] * DPI[size] / 25.4), 'image/png'), `${file()}-${size}.png`); });
+
+// ---- Gallery: chosen signs side by side in one PNG
+const gallery = { list: [], chosen: new Set(), drawn: new Map(), turn: 0, png: null };
+$('openGallery').onclick = async () => {
+  await flush(); Object.assign(gallery, { list: await store.listSigns(), drawn: new Map() });
+  gallery.chosen = new Set(gallery.list.map((r) => r.id));
+  $('galleryCards').replaceChildren(...gallery.list.map((r) => {
+    const url = URL.createObjectURL(r.thumb), box = el('input', { type: 'checkbox', checked: true });
+    box.onchange = () => { if (box.checked) gallery.chosen.add(r.id); else gallery.chosen.delete(r.id); drawChosen(); };
+    return el('label', { className: 'card choose' }, el('img', { src: url, alt: '', onload: () => URL.revokeObjectURL(url) }), el('span', {}, box, ` ${title(r.data.sign)}`));
+  }));
+  $('signs').close(); $('gallery').showModal(); drawChosen();
+};
+const chooseAll = (on) => { gallery.chosen = new Set(on ? gallery.list.map((r) => r.id) : []); $('galleryCards').querySelectorAll('input').forEach((b) => { b.checked = on; }); drawChosen(); };
+$('galleryAll').onclick = () => chooseAll(true); $('galleryNone').onclick = () => chooseAll(false);
+$('galleryBack').onchange = () => drawChosen();
+/** Draw the chosen signs, keeping each one so ticking and unticking is quick. A newer choice stops an older one. */
+async function drawChosen() {
+  const turn = ++gallery.turn, picked = gallery.list.filter((r) => gallery.chosen.has(r.id)), say = (t) => { $('galleryNote').textContent = t; };
+  gallery.png = null; $('copyGallery').disabled = $('saveGallery').disabled = true;
+  if (!picked.length) { $('galleryPreview').hidden = true; say('Tick at least one sign.'); return; }
+  try {
+    for (const [n, r] of picked.entries()) {
+      if (gallery.drawn.has(r.id)) continue;
+      say(`Drawing ${n + 1} of ${picked.length}…`); await new Promise((ok) => setTimeout(ok, 20));
+      const o = await unpacked(r.data); settle(ruler, o.sign);
+      const c = renderToCanvas(o.sign, pics.composeLayers(o.sign, o), 700);
+      if (turn !== gallery.turn) { gallery.drawn.set(r.id, c); return; }
+      gallery.drawn.set(r.id, c);
+    }
+    const png = await toBlob(drawGallery(picked.map((r) => gallery.drawn.get(r.id)), $('galleryBack').value), 'image/png');
+    if (turn !== gallery.turn) return;
+    const url = URL.createObjectURL(png), { cols, rows } = gridFor(picked.length);
+    Object.assign($('galleryPreview'), { src: url, hidden: false, onload: () => URL.revokeObjectURL(url) });
+    gallery.png = png; $('copyGallery').disabled = $('saveGallery').disabled = false; say(`${picked.length} sign${picked.length === 1 ? '' : 's'}, ${cols} × ${rows}.`);
+  } catch (e) { console.error(e); if (turn === gallery.turn) say(`That didn’t work: ${e.message}`); }
+}
+$('copyGallery').onclick = async () => {
+  try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': gallery.png })]); $('galleryNote').textContent = 'Copied. Paste it anywhere.'; } catch (e) { console.error(e); $('galleryNote').textContent = 'This browser wouldn’t copy it. Use Download PNG instead.'; }
+};
+$('saveGallery').onclick = () => download(gallery.png, 'pub-signs-gallery.png');
+$('gallery').addEventListener('close', () => { gallery.turn++; gallery.drawn = new Map(); gallery.png = null; $('galleryPreview').hidden = true; });
 
 // ---- Start
 $('undo').onclick = () => { commit(); step(undo, redo); }; $('redo').onclick = () => { commit(); step(redo, undo); };
