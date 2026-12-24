@@ -1,0 +1,456 @@
+import { W, H, FONTS, STYLES, newSign, merge, applyStyle } from './sign.js';
+import * as pics from './image.js';
+import { render, renderToCanvas, frameBox, settle } from './render.js';
+import { SIZES, DPI, tile, pdf } from './print.js';
+import * as store from './store.js';
+import { EXAMPLES } from './examples.js';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const view = $('sign'), stage = $('stage');
+
+// ---- State. Mask canvases are never changed after a stroke ends, so undo can hold references to them.
+let id = null, sign = newSign();
+let src = null, srcBlob = null, erase = null, out = null;
+let done = null, art = null, keyed = null, free = null, outArt = null, edgeIn = null, edgeOut = null, full = null; // built from the above
+let zoomBy = 1, pan = { x: 0, y: 0 }, fitW = 1; // the view: magnification, canvas offset in CSS px, sign width at 1×
+let tool = 'move', boxes = {}, undo = [], redo = [], last;
+
+const ruler = pics.canvas(1, 1).getContext('2d'); // for measuring words
+const snap = () => (settle(ruler, sign), { json: JSON.stringify(sign), src, srcBlob, erase, out });
+function restore(s) { sign = merge(newSign(), JSON.parse(s.json)); ({ src, srcBlob, erase, out } = s); rebuild(); sync(); }
+function commit() {
+  const now = snap();
+  if (last && now.json === last.json && now.src === last.src && now.erase === last.erase && now.out === last.out) return;
+  if (last) undo.push(last);
+  if (undo.length > 40) undo.shift();
+  redo = []; last = now; historyButtons(); saveSoon();
+}
+function step(from, to) { if (!from.length) return; to.push(last); last = from.pop(); restore(last); historyButtons(); saveSoon(); }
+function historyButtons() { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; }
+
+// ---- Building the picture's layers
+const QUICK = 700; // outline resolution while a brush is moving
+function buildOut(quick) {
+  outArt = free && out ? pics.keepMasked(free, out) : null;
+  const shape = sign.pic.escape === 'all' ? free : sign.pic.escape === 'paint' ? outArt : null;
+  edgeOut = shape && sign.pic.cutW ? pics.outlineOf(shape, sign.pic, quick) : null;
+}
+function buildFree(quick) { free = keyed && keyed !== done ? pics.tidyEdge(pics.cutOut(keyed, erase), sign.pic.smooth) : art; buildOut(quick); }
+function buildKeyed() { keyed = done && sign.pic.skip ? pics.withoutBackground(done, sign.pic.skip, sign.pic.spots) : done; }
+function buildArt(quick) {
+  art = done && pics.cutOut(done, erase);
+  edgeIn = art && sign.pic.cutW && sign.pic.cutIn ? pics.outlineOf(art, sign.pic, quick) : null;
+  buildFree(quick);
+}
+function rebuild() {
+  done = src && pics.process(src, sign.pic); full = null;
+  buildKeyed(); buildArt(); draw();
+}
+let rebuildTimer;
+const rebuildSoon = () => { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(rebuild, 90); };
+const layers = () => (art ? { art, free, out: outArt, edgeIn, edgeOut, picW: src.width, size: [art.width, art.height] } : null);
+
+let queued = false;
+function draw() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; paint(); }); } }
+function paint() {
+  settle(ruler, sign);
+  const cw = Math.max(40, Math.min(stage.clientWidth, stage.clientHeight * W / H)), dpr = Math.min(2, devicePixelRatio || 1);
+  // Zoomed in, the canvas grows to fill the stage and then shows part of the sign.
+  const signW = cw * zoomBy, signH = signW * H / W, vw = Math.min(stage.clientWidth, signW), vh = Math.min(stage.clientHeight, signH);
+  fitW = cw; pan.x = Math.min(0, Math.max(vw - signW, pan.x)); pan.y = Math.min(0, Math.max(vh - signH, pan.y));
+  const pw = Math.round(vw * dpr), ph = Math.round(vh * dpr);
+  if (view.width !== pw || view.height !== ph) { view.width = pw; view.height = ph; view.style.width = `${vw}px`; view.style.height = `${vh}px`; }
+  const g = view.getContext('2d');
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, pw, ph); g.translate(pan.x * dpr, pan.y * dpr); g.scale(signW * dpr / W, signW * dpr / W);
+  let ghost = null;
+  if (['out', 'in', 'spot'].includes(tool)) ghost = art;
+  if (tool === 'fix' && done) ghost = full ||= pics.cutOut(done, null);
+  boxes = render(g, sign, layers(), { ghost });
+  $('empty').hidden = !!src;
+}
+
+// ---- Saving
+let saveTimer, saving = Promise.resolve();
+const maskBlobs = new WeakMap();
+const toBlob = (c, type, q) => new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error('The browser could not make that image'))), type, q));
+async function maskBlob(c) { if (!c) return null; if (!maskBlobs.has(c)) maskBlobs.set(c, await toBlob(c, 'image/png')); return maskBlobs.get(c); }
+const title = (s = sign) => s.words.name.text.replace(/\s+/g, ' ').trim() || 'Unnamed sign';
+async function pack() {
+  const s = JSON.parse(JSON.stringify(sign)), a = erase, b = out, picture = srcBlob;
+  const thumb = await toBlob(renderToCanvas(s, layers(), 300, '#fff'), 'image/jpeg', 0.85);
+  return { thumb, data: { sign: s, picture, erase: await maskBlob(a), out: await maskBlob(b) } };
+}
+function saveSoon() { $('status').textContent = 'Saving…'; clearTimeout(saveTimer); saveTimer = setTimeout(save, 500); }
+function save() {
+  clearTimeout(saveTimer); saveTimer = null;
+  const target = id, packed = pack();
+  packed.catch(() => {});
+  saving = saving.then(async () => {
+    await store.putSign({ id: target, updated: Date.now(), ...await packed });
+    localStorage.setItem('pub-sign:last', target);
+    if (!saveTimer) $('status').textContent = 'Saved in this browser';
+  }).catch((e) => { console.error(e); $('status').textContent = `Not saved: ${e.message}`; });
+  return saving;
+}
+async function flush() { if (saveTimer) await save(); else await saving; }
+
+async function maskCanvas(blob) { if (!blob) return null; const c = await pics.loadPicture(blob); maskBlobs.set(c, blob); return c; }
+async function load(data) {
+  const [picture, e, o] = await Promise.all([data.picture ? pics.loadPicture(data.picture) : null, maskCanvas(data.erase), maskCanvas(data.out)]);
+  sign = merge(newSign(), data.sign); src = picture; srcBlob = data.picture; erase = e; out = o;
+  if (o && data.sign.pic.skip === undefined) sign.pic.skip = 0; // painted before backgrounds could be skipped
+}
+function begin() { undo = []; redo = []; last = snap(); historyButtons(); setZoom(1); setTool('move'); rebuild(); sync(); }
+async function openSign(rec) { await flush(); await load(rec.data); id = rec.id; localStorage.setItem('pub-sign:last', id); begin(); $('status').textContent = 'Saved in this browser'; }
+async function startNew() { await flush(); id = store.uid(); sign = newSign(); src = srcBlob = erase = out = null; begin(); await save(); }
+
+// ---- Pictures
+/** Put a file in the library (once, however often it is added). Returns its record and pixels. */
+async function addPicture(file, name = file.name) {
+  const c = await pics.loadPicture(file);
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  let rec = await store.getPicture(hash);
+  if (!rec) {
+    const s = Math.min(1, 300 / Math.max(c.width, c.height)), t = pics.canvas(Math.max(1, c.width * s), Math.max(1, c.height * s));
+    const g = t.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, t.width, t.height); g.drawImage(c, 0, 0, t.width, t.height);
+    // Huge scans are kept at working size, not at full size.
+    rec = { id: hash, name: (name || 'Pasted picture').replace(/\.\w+$/, ''), added: Date.now(), blob: file.size > 12e6 ? await toBlob(c, 'image/png') : new Blob([file], { type: file.type }), thumb: await toBlob(t, 'image/jpeg', 0.85) };
+    await store.putPicture(rec);
+  }
+  return { rec, c };
+}
+/** Add files to the library. A single one goes straight onto the sign. */
+async function takeFiles(files) {
+  if (!files.length) return;
+  const failed = []; let one;
+  for (const f of files) { try { one = await addPicture(f); } catch (e) { console.error(e); failed.push(f.name); } }
+  if (files.length === 1 && one) { usePicture(one.c, one.rec.blob); $('library').close(); } else await showLibrary();
+  if (failed.length) { const m = `Could not add ${failed.join(', ')}. Try a JPG or PNG.`; hint(m); $('libraryNote').textContent = m; }
+}
+function usePicture(c, blob) {
+  src = c; srcBlob = blob; erase = out = null; Object.assign(sign.pic, { rot: 0, flip: false, spots: [] });
+  fit('fill'); rebuild(); commit(); sync(); setTool('move');
+}
+async function pick(load) {
+  try { const blob = await load(); usePicture(await pics.loadPicture(blob), blob); $('library').close(); } catch (e) { console.error(e); $('libraryNote').textContent = 'That picture could not be opened.'; }
+}
+async function showLibrary() {
+  $('libraryNote').textContent = '';
+  const card = (img, name, small, load, ...more) => {
+    const b = el('button', { type: 'button', className: 'pic', onclick: () => pick(load) }, img, el('strong', { textContent: name }));
+    return el('div', { className: 'card' }, b, ...(small ? [el('small', { textContent: small })] : []), ...more);
+  };
+  const mine = (await store.listPictures()).map((r) => card(thumb(r.thumb), r.name, '', async () => r.blob, deleter(async () => { await store.deletePicture(r.id); showLibrary(); })));
+  const examples = EXAMPLES.map(([f, name, by]) => card(el('img', { src: `examples/${f}-small.jpg`, alt: '' }), name, by, async () => { const r = await fetch(`examples/${f}.jpg`); if (!r.ok) throw new Error(r.status); return r.blob(); }));
+  $('myPictures').hidden = !mine.length;
+  $('myCards').replaceChildren(...mine); $('exampleCards').replaceChildren(...examples);
+  if (!$('library').open) $('library').showModal();
+}
+/** The library arrived after the first signs did, so bring their pictures in once. */
+async function adoptOldPictures() {
+  if (localStorage.getItem('pub-sign:library')) return;
+  for (const r of await store.listSigns()) if (r.data.picture) await addPicture(r.data.picture, title(r.data.sign));
+  localStorage.setItem('pub-sign:library', '1');
+}
+function fit(how) {
+  if (!src) return;
+  const b = frameBox(sign), f = how === 'fill' ? Math.max : Math.min;
+  Object.assign(sign.pic, { x: b.x + b.w / 2, y: b.y + b.h / 2, w: src.width * f(b.w / src.width, b.h / src.height) });
+}
+$('choose').onclick = showLibrary; $('addPicture').onclick = () => $('file').click();
+$('file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; takeFiles(f); };
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => { e.preventDefault(); takeFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))); });
+addEventListener('paste', (e) => { const f = [...e.clipboardData.files].filter((x) => x.type.startsWith('image/')); if (f.length) { e.preventDefault(); takeFiles(f); } });
+
+// ---- Tools
+const HINTS = {
+  move: 'Drag the picture or the words. Scroll or pinch to resize the picture.',
+  out: 'Paint over the parts that should burst out of the frame. Scroll to zoom, hold space and drag to look around.',
+  spot: 'Click any background still showing outside the frame.',
+  in: 'Paint over anything that should go back behind the frame.',
+  rub: 'Paint away parts of the picture you don’t want.',
+  fix: 'Paint back parts of the picture you removed by hand.',
+};
+function hint(t) { $('hint').textContent = t; }
+function setTool(t) {
+  tool = t; document.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === t));
+  $('brushRow').hidden = t === 'move' || t === 'spot'; $('skipRow').hidden = !['out', 'in', 'spot'].includes(t); $('cursor').hidden = true; view.classList.toggle('brush', t !== 'move' && t !== 'spot'); view.style.cursor = t === 'spot' ? 'crosshair' : ''; hint(HINTS[t]); draw();
+}
+document.querySelectorAll('[data-tool]').forEach((b) => { b.onclick = () => (src || b.dataset.tool === 'move' ? setTool(b.dataset.tool) : hint('Choose a picture first.')); });
+
+const at = (e) => { const r = view.getBoundingClientRect(); const k = W / (fitW * zoomBy); return { x: (e.clientX - r.left - pan.x) * k, y: (e.clientY - r.top - pan.y) * k }; };
+/** Magnify the view, keeping the sign still under a screen point (the middle, if none is given). */
+function setZoom(z, at) {
+  z = Math.min(12, Math.max(1, z));
+  const s = stage.getBoundingClientRect(), p = at || { x: s.left + s.width / 2, y: s.top + s.height / 2 };
+  // The canvas is centred on the stage and grows with the zoom, up to the stage's size.
+  const corner = (w) => [s.left + (s.width - Math.min(s.width, w)) / 2, s.top + (s.height - Math.min(s.height, w * H / W)) / 2];
+  const w0 = fitW * zoomBy, w1 = fitW * z, [l0, t0] = corner(w0), [l1, t1] = corner(w1);
+  pan = { x: p.x - l1 - (p.x - l0 - pan.x) / w0 * w1, y: p.y - t1 - (p.y - t0 - pan.y) / w0 * w1 }; zoomBy = z;
+  $('zoomFit').textContent = `${Math.round(z * 100)}%`; $('zoomOut').disabled = z === 1; draw();
+}
+$('zoomIn').onclick = () => setZoom(zoomBy * 1.5); $('zoomOut').onclick = () => setZoom(zoomBy / 1.5); $('zoomFit').onclick = () => setZoom(1);
+/** Sign position → mask pixel. */
+function toMask(p, mask) {
+  const c = sign.pic, k = src.width / c.w, a = -c.rot * Math.PI / 180, dx = p.x - c.x, dy = p.y - c.y;
+  let x = (dx * Math.cos(a) - dy * Math.sin(a)) * k; const y = (dx * Math.sin(a) + dy * Math.cos(a)) * k;
+  if (c.flip) x = -x;
+  const m = mask.width / pics.paddedSize(src)[0];
+  return { x: x * m + mask.width / 2, y: y * m + mask.height / 2, scale: k * m };
+}
+function dab(mask, a, b, add) {
+  const p = toMask(a, mask), q = toMask(b, mask), g = mask.getContext('2d');
+  g.globalCompositeOperation = add ? 'source-over' : 'destination-out';
+  g.lineCap = 'round'; g.lineWidth = $('brush').value / zoomBy * p.scale; // same size on screen, finer when zoomed in
+  g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x + 0.01, q.y); g.stroke();
+}
+const hit = (p) => ['extra', 'name', 'top'].find((k) => { const b = boxes[k]; return b && p.x > b.x && p.x < b.x + b.w && p.y > b.y && p.y < b.y + b.h; });
+function zoom(f, p) { const c = sign.pic, w = Math.min(6000, Math.max(40, c.w * f)), r = w / c.w; c.x = p.x + (c.x - p.x) * r; c.y = p.y + (c.y - p.y) * r; c.w = w; }
+
+/** Clear a clicked patch of background from the broken-out parts. */
+function addSpot(p) {
+  const [width, height] = pics.paddedSize(src), q = toMask(p, { width, height });
+  const x = (q.x - (width - src.width) / 2) / src.width, y = (q.y - (height - src.height) / 2) / src.height;
+  if (x < 0 || y < 0 || x > 1 || y > 1) return;
+  if (!sign.pic.skip) sign.pic.skip = 45;
+  sign.pic.spots = [...sign.pic.spots, [x, y]]; buildKeyed(); buildFree(); draw();
+}
+let spaceDown = false, panning = null; const touches = new Map();
+addEventListener('keydown', (e) => { if (e.code === 'Space' && view.matches(':hover')) { e.preventDefault(); spaceDown = true; view.classList.add('pan'); $('cursor').hidden = true; } });
+addEventListener('keyup', (e) => { if (e.code === 'Space' && spaceDown) { e.preventDefault(); spaceDown = false; view.classList.remove('pan'); } });
+addEventListener('blur', () => { spaceDown = false; view.classList.remove('pan'); });
+const ptrs = new Map(); let drag = null, strokeDirty = false;
+function strokePaint() {
+  if (strokeDirty) return; strokeDirty = true;
+  requestAnimationFrame(() => { strokeDirty = false; if (!drag) return; if (tool === 'rub' || tool === 'fix') buildArt(QUICK); else buildOut(QUICK); draw(); });
+}
+view.onpointerdown = (e) => {
+  if (e.button === 1 || (e.button === 0 && spaceDown)) { e.preventDefault(); view.setPointerCapture(e.pointerId); panning = { x: e.clientX - pan.x, y: e.clientY - pan.y }; return; }
+  if (e.button) return;
+  view.setPointerCapture(e.pointerId); const p = at(e); ptrs.set(e.pointerId, p); touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  // A second finger means "zoom the view", so drop the stroke the first finger started.
+  if (tool !== 'move' && ptrs.size === 2) { if (drag && drag.mask) { ({ out, erase } = drag.before); sign.pic.escape = drag.before.escape; buildArt(); draw(); } drag = { pinch: true }; return; }
+  if (tool === 'spot') { if (src) drag = { spot: p }; return; }
+  if (tool === 'move') { if (ptrs.size === 1) { const k = hit(p); drag = { obj: k ? sign.words[k] : src ? sign.pic : null, words: !!k, p }; if (drag.obj) Object.assign(drag, { ox: drag.obj.x, oy: drag.obj.y }); } return; }
+  if (!src || drag) return;
+  clearTimeout(finishTimer);
+  const before = { out, erase, escape: sign.pic.escape }, forOut = tool === 'out' || tool === 'in', now = forOut ? out : erase, mask = now ? pics.clone(now) : pics.newMask(src);
+  if (forOut) { out = mask; if (tool === 'out') sign.pic.escape = 'paint'; } else erase = mask;
+  drag = { mask, p, id: e.pointerId, before }; dab(mask, p, p, tool === 'out' || tool === 'rub'); strokePaint();
+};
+view.onpointermove = (e) => {
+  if (panning) { pan = { x: e.clientX - panning.x, y: e.clientY - panning.y }; draw(); return; }
+  if (drag && drag.pinch) {
+    if (touches.size < 2 || !touches.has(e.pointerId)) return;
+    const middle = () => { const [a, b] = [...touches.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(5, Math.hypot(a.x - b.x, a.y - b.y)) }; };
+    const m0 = middle(); touches.set(e.pointerId, { x: e.clientX, y: e.clientY }); const m1 = middle();
+    pan.x += m1.x - m0.x; pan.y += m1.y - m0.y; setZoom(zoomBy * m1.d / m0.d, m1); return;
+  }
+  if (tool === 'spot' || spaceDown) return;
+  const p = at(e);
+  if (tool !== 'move') { const d = $('brush').value * fitW / W, c = $('cursor'); c.hidden = false; Object.assign(c.style, { left: `${e.clientX}px`, top: `${e.clientY}px`, width: `${d}px`, height: `${d}px` }); }
+  else if (!drag) view.style.cursor = hit(p) || src ? 'move' : 'default';
+  if (!ptrs.has(e.pointerId)) return;
+  if (tool === 'move' && ptrs.size === 2 && src) {
+    const [a, b] = [...ptrs.values()], before = Math.hypot(a.x - b.x, a.y - b.y), mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    ptrs.set(e.pointerId, p); const [c, d] = [...ptrs.values()];
+    if (before > 5) zoom(Math.hypot(c.x - d.x, c.y - d.y) / before, mid);
+    drag = { obj: null }; draw(); return;
+  }
+  ptrs.set(e.pointerId, p);
+  if (!drag) return;
+  if (drag.mask) { if (e.pointerId !== drag.id) return; dab(drag.mask, drag.p, p, tool === 'out' || tool === 'rub'); drag.p = p; strokePaint(); return; }
+  if (!drag.obj) return;
+  drag.obj.x = drag.ox + p.x - drag.p.x; drag.obj.y = drag.oy + p.y - drag.p.y;
+  if (drag.obj === sign.words.extra) sign.words.extra.place = 'free';
+  if (drag.words && Math.abs(drag.obj.x - W / 2) < 14) drag.obj.x = W / 2;
+  draw();
+};
+view.onpointerup = view.onpointercancel = (e) => {
+  panning = null; ptrs.delete(e.pointerId); touches.delete(e.pointerId);
+  if (drag && drag.spot && e.type === 'pointerup') addSpot(drag.spot);
+  if (!ptrs.size && drag) {
+    if (drag.mask) { if (tool === 'rub' || tool === 'fix') buildArt(QUICK); else buildOut(QUICK); draw(); if (sign.pic.cutW) finishTimer = setTimeout(() => { buildArt(); draw(); }, 350); } drag = null; commit(); sync(); } };
+view.onpointerleave = () => { $('cursor').hidden = true; };
+let wheelTimer;
+view.addEventListener('wheel', (e) => {
+  if (tool !== 'move' || e.ctrlKey) { e.preventDefault(); setZoom(zoomBy * Math.exp(-e.deltaY * (e.ctrlKey ? 0.006 : 0.002)), { x: e.clientX, y: e.clientY }); return; }
+  if (!src) return; e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0012), at(e)); draw(); clearTimeout(wheelTimer); wheelTimer = setTimeout(() => { commit(); sync(); }, 300); }, { passive: false });
+
+// ---- Settings panel
+const get = (path) => path.split('.').reduce((o, k) => o[k], sign);
+const set = (path, v) => { const ks = path.split('.'), k = ks.pop(); ks.reduce((o, x) => o[x], sign)[k] = v; };
+const syncs = [];
+function sync() { syncs.forEach((f) => f()); }
+const effect = { draw, process: rebuildSoon, art: () => { clearTimeout(artTimer); artTimer = setTimeout(() => { buildArt(); draw(); }, 60); } };
+let artTimer, finishTimer; // finishTimer: redraw the outline at full quality once painting pauses
+
+function control(label, type, path, o = {}) {
+  let input, output; const uid = `c-${path}`;
+  if (type === 'select') input = el('select', {}, ...o.options.map(([v, t]) => el('option', { value: v, textContent: t })));
+  else if (type === 'words') input = el('textarea', { rows: o.rows || 1 });
+  else { input = el('input', { type }); if (type === 'range') { input.min = o.min; input.max = o.max; input.step = o.step || 1; output = el('output'); } if (type === 'color') input.setAttribute('list', 'paints'); }
+  input.id = uid;
+  const lab = el('label', { textContent: label, htmlFor: uid });
+  const row = type === 'checkbox' ? el('div', { className: 'row check' }, input, lab) : el('div', { className: 'row' }, lab, input, ...(output ? [output] : []));
+  const show = () => { if (output) output.textContent = Math.round(input.value * 10) / 10; };
+  input.oninput = () => { set(path, type === 'checkbox' ? input.checked : type === 'range' ? Number(input.value) : input.value); show(); visibility(); (effect[o.on] || draw)(); };
+  input.onchange = commit;
+  syncs.push(() => { if (type === 'checkbox') input.checked = get(path); else input.value = get(path); show(); });
+  if (o.when) shows.push([row, o.when]);
+  return row;
+}
+let skipTimer;
+$('skip').oninput = () => { sign.pic.skip = Number($('skip').value); clearTimeout(skipTimer); skipTimer = setTimeout(() => { buildKeyed(); buildFree(); draw(); }, 90); };
+$('skip').onchange = commit;
+syncs.push(() => { $('skip').value = sign.pic.skip; });
+const shows = [];
+function visibility() { shows.forEach(([r, w]) => { r.hidden = !w(sign); }); }
+syncs.push(visibility);
+const section = (name, open, ...kids) => { const d = el('details', { open }, el('summary', { textContent: name }), el('div', {}, ...kids)); $('panel').append(d); };
+const btn = (t, fn) => el('button', { type: 'button', textContent: t, onclick: fn });
+const range = (l, p, min, max, o) => control(l, 'range', p, { min, max, ...o });
+const color = (l, p, o) => control(l, 'color', p, o);
+const act = (fn) => () => { if (!src) return hint('Choose a picture first.'); fn(); draw(); commit(); sync(); };
+
+function buildPanel() {
+  const styles = el('div', { id: 'styles' });
+  for (const k in STYLES) {
+    const sample = applyStyle(newSign(), k); sample.words.top.text = 'Brewery'; sample.words.name.text = 'The Pub';
+    styles.append(el('button', { type: 'button', onclick: () => { sign = applyStyle(sign, k); draw(); commit(); sync(); } }, renderToCanvas(sample, null, 150), k));
+  }
+  section('Style', true, el('p', { className: 'note', textContent: 'Changes the colours and layout. Your words and picture stay.' }), styles);
+
+  const wordy = (k, label, rows) => {
+    const p = `words.${k}`, any = (s) => s.words[k].text.trim(), outlined = (s) => any(s) && s.words[k].outlineW > 0, shaded = (s) => any(s) && s.words[k].shadow !== 'none';
+    return [control(label, 'words', `${p}.text`, { rows }),
+      control('Lettering', 'select', `${p}.font`, { options: FONTS.map(([i, n]) => [i, n]), when: any }),
+      range('Size', `${p}.size`, 24, 260, { when: any }), range('Letter gap', `${p}.spacing`, -5, 40, { when: any }), color('Colour', `${p}.color`, { when: any }),
+      range('Outline', `${p}.outlineW`, 0, 14, { step: 0.5, when: any }), color('Outline colour', `${p}.outlineC`, { when: outlined }),
+      control('Shadow', 'select', `${p}.shadow`, { options: [['none', 'None'], ['drop', 'Hard drop'], ['block', 'Solid block']], when: any }),
+      color('Shadow colour', `${p}.shadowC`, { when: shaded }), range('Shadow across', `${p}.dx`, -25, 25, { when: shaded }), range('Shadow down', `${p}.dy`, -25, 25, { when: shaded })];
+  };
+  section('Words', true, el('h3', { textContent: 'Brewery' }), ...wordy('top', 'Words'), el('h3', { textContent: 'Pub name' }), ...wordy('name', 'Words', 2),
+    el('h3', { textContent: 'Little extra' }), el('p', { className: 'note', textContent: 'For a small “The”, “Inn” or “Est. 1843”. Drag it anywhere.' }), ...wordy('extra', 'Words'),
+    control('Backing', 'select', 'words.extra.back', { on: 'place', when: (s) => s.words.extra.text.trim(), options: [['none', 'None'], ['panel', 'Panel joined to the frame'], ['arch', 'Arch joined to the frame'], ['plaque', 'Loose plaque']] }),
+    control('Position', 'select', 'words.extra.place', { when: (s) => s.words.extra.text.trim() && s.words.extra.back !== 'none', options: [['left', 'Left'], ['middle', 'Middle'], ['right', 'Right'], ['free', 'Where I dragged it']] }));
+
+  const pic = (s) => !!src;
+  section('Picture', true,
+    el('div', { className: 'buttons' }, btn('Choose picture', showLibrary), btn('Fill frame', act(() => fit('fill'))), btn('Fit inside', act(() => fit('fit'))), btn('Flip', act(() => { sign.pic.flip = !sign.pic.flip; }))),
+    range('Size', 'pic.w', 40, 3000, { when: pic }), range('Tilt', 'pic.rot', -180, 180, { when: pic }),
+    range('Remove paper', 'pic.paper', 0, 160, { on: 'process' }),
+    control('Only from the edges inwards', 'checkbox', 'pic.edgesOnly', { on: 'process', when: (s) => s.pic.paper > 0 }),
+    control('Flat colours', 'select', 'pic.flat', { on: 'flat', options: [[0, 'Off'], ...[3, 4, 5, 6, 8, 10, 14, 20].map((n) => [n, `${n} colours`])] }),
+    range('Colour strength', 'pic.sat', 0, 250, { on: 'process' }), range('Contrast', 'pic.contrast', 50, 250, { on: 'process' }),
+    control('Repaint in three colours', 'checkbox', 'pic.recolor', { on: 'process' }),
+    ...[['Darks', 'dark'], ['Middles', 'mid'], ['Lights', 'light']].map(([l, k]) => color(l, `pic.${k}`, { on: 'process', when: (s) => s.pic.recolor })),
+    range('Cut-out outline', 'pic.cutW', 0, 14, { step: 0.5, on: 'art' }), color('Outline colour', 'pic.cutC', { on: 'art', when: (s) => s.pic.cutW > 0 }),
+    control('Outline inside the frame too', 'checkbox', 'pic.cutIn', { on: 'art', when: (s) => s.pic.cutW > 0 }),
+    range('Smooth edges', 'pic.smooth', 0, 12, { step: 0.5, on: 'art', when: (s) => s.pic.cutW > 0 || (s.pic.skip > 0 && s.pic.escape !== 'none') }),
+    control('Break out', 'select', 'pic.escape', { on: 'art', options: [['none', 'Keep inside frame'], ['paint', 'Only painted parts'], ['all', 'Whole picture']] }));
+
+  section('Frame', false,
+    control('Shape', 'select', 'frame.shape', { options: [['rect', 'Rectangle'], ['arch', 'Arch'], ['circle', 'Circle'], ['oval', 'Oval']] }),
+    range('Top', 'frame.top', 0, 700), range('Bottom', 'frame.bottom', 700, H), range('Sides', 'frame.side', 0, 350),
+    range('Border', 'frame.w', 0, 30), color('Border colour', 'frame.color', { when: (s) => s.frame.w > 0 }),
+    control('Behind picture', 'select', 'frame.fill', { options: [['flat', 'Flat colour'], ['gradient', 'Fade'], ['rays', 'Sunburst']] }),
+    color('Colour', 'frame.c1'), color('Second colour', 'frame.c2', { when: (s) => s.frame.fill !== 'flat' }));
+  section('Board', false,
+    control('Shape', 'select', 'board.shape', { options: [['rect', 'Rectangle'], ['arch', 'Arched top']] }), color('Colour', 'board.color'),
+    range('Wooden edge', 'board.edgeW', 0, 90), color('Edge colour', 'board.edgeC', { when: (s) => s.board.edgeW > 0 }),
+    control('Thin line round the board', 'checkbox', 'line.on'), color('Line colour', 'line.color', { when: (s) => s.line.on }), range('Line width', 'line.w', 1, 14, { when: (s) => s.line.on }), range('Line inset', 'line.inset', 0, 80, { when: (s) => s.line.on }),
+    control('Coloured band at the top', 'checkbox', 'band.on'), color('Band colour', 'band.color', { when: (s) => s.band.on }), range('Band height', 'band.h', 60, 400, { when: (s) => s.band.on }));
+}
+// A new backing starts in its usual spot: panels in the corner, arches in the middle.
+effect.place = () => { const t = sign.words.extra; t.place = t.back === 'arch' ? 'middle' : 'left'; draw(); sync(); };
+effect.flat = () => { sign.pic.flat = Number(sign.pic.flat); rebuildSoon(); };
+
+// ---- Signs and versions
+let thumbs = [];
+function thumb(blob) { const u = URL.createObjectURL(blob); thumbs.push(u); return el('img', { src: u, alt: '' }); }
+document.querySelectorAll('dialog').forEach((d) => { d.onclose = () => { thumbs.forEach(URL.revokeObjectURL); thumbs = []; }; });
+const when = (t) => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' });
+/** Deleting takes a second press on the same button. */
+const deleter = (fn) => { const b = btn('Delete', () => { if (b.dataset.sure) fn(); else { b.dataset.sure = 1; b.textContent = 'Really delete?'; } }); b.className = 'bad'; return b; };
+
+async function showSigns() {
+  await flush();
+  $('signCards').replaceChildren(...(await store.listSigns()).map((r) => el('div', { className: 'card' }, thumb(r.thumb), el('strong', { textContent: title(r.data.sign) }), el('small', { textContent: r.id === id ? 'Open now' : when(r.updated) }),
+    el('div', { className: 'buttons' }, ...(r.id === id ? [] : [btn('Open', async () => { await openSign(r); $('signs').close(); }), deleter(async () => { await store.deleteSign(r.id); showSigns(); })])))));
+  if (!$('signs').open) $('signs').showModal();
+}
+async function showVersions() {
+  const list = await store.listVersions(id);
+  $('versionCards').replaceChildren(...list.map((v) => el('div', { className: 'card' }, thumb(v.thumb), el('strong', { textContent: v.label }), el('small', { textContent: when(v.at) }),
+    el('div', { className: 'buttons' }, btn('Go back to this', async () => { await keepVersion(`Before going back to “${v.label}”`); await load(v.data); setTool('move'); rebuild(); sync(); commit(); $('versions').close(); }), deleter(async () => { await store.deleteVersion(v.id); showVersions(); })))));
+  if (!list.length) $('versionCards').append(el('p', { className: 'note', textContent: 'None yet. Save one before trying something daft.' }));
+  if (!$('versions').open) $('versions').showModal();
+}
+async function keepVersion(label) { await store.putVersion({ id: store.uid(), signId: id, at: Date.now(), label, ...await pack() }); }
+$('openSigns').onclick = showSigns; $('openVersions').onclick = showVersions;
+$('newSign').onclick = async () => { await startNew(); $('signs').close(); };
+$('copySign').onclick = async () => { await flush(); id = store.uid(); undo = []; redo = []; historyButtons(); await save(); $('signs').close(); hint('This is the copy. The original is in My signs.'); };
+$('versionForm').onsubmit = async (e) => { e.preventDefault(); await keepVersion($('versionLabel').value.trim() || title()); $('versionLabel').value = ''; showVersions(); };
+
+// ---- Printing
+const choice = () => ({ size: $('printForm').elements.size.value, how: $('printForm').elements.how.value });
+function printNote() {
+  const { size, how } = choice(), [w, h] = SIZES[size], bits = [];
+  if (how === 'tiles') { const t = tile(w, h); bits.push(`${t.sheets.length} sheets of A4, ${t.pageW > t.pageH ? 'landscape' : 'portrait'}. Print at 100% (“actual size”), trim along the grey lines, and overlap by 1 cm.`); }
+  if (how === 'home') bits.push(`Needs ${size} paper in your printer.`);
+  if (how === 'shop') bits.push(`Ask for ${size}, full bleed, trimmed. Matt paper or card suits a painted sign.`);
+  if (src) { const dpi = Math.round(src.width / (sign.pic.w / W * w / 25.4)); if (dpi < 100) bits.push(`Your picture is only ${dpi} dots per inch at this size, so it may look soft up close.`); }
+  $('printNote').textContent = bits.join(' ');
+}
+$('printForm').onchange = printNote;
+$('openPrint').onclick = () => { printNote(); $('print').showModal(); };
+function download(blob, name) { const a = el('a', { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+const file = () => title().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pub-sign';
+const jpeg = async (c) => new Uint8Array(await (await toBlob(c, 'image/jpeg', 0.93)).arrayBuffer());
+
+async function makePdf() {
+  const { size, how } = choice(), [w, h] = SIZES[size], k = DPI[size] / 25.4;
+  const full = renderToCanvas(sign, layers(), w * k, '#fff');
+  if (how === 'tiles') {
+    const t = tile(w, h), m = t.margin, pages = [];
+    for (const s of t.sheets) {
+      const c = pics.canvas(s.w * k, s.h * k); c.getContext('2d').drawImage(full, -s.x * k, -s.y * k, w * k, h * k);
+      const x2 = m + s.w, y2 = m + s.h, lines = [];
+      if (t.sheets.length > 1) for (const [x, y, sx, sy] of [[m, m, -1, -1], [x2, m, 1, -1], [m, y2, -1, 1], [x2, y2, 1, 1]]) lines.push([x + sx, y, x + sx * 6, y], [x, y + sy, x, y + sy * 6]);
+      pages.push({ w: t.pageW, h: t.pageH, lines, images: [{ jpeg: await jpeg(c), px: c.width, py: c.height, x: m, y: m, w: s.w, h: s.h }], labels: [{ text: `Row ${s.row} of ${t.rows}, column ${s.col} of ${t.cols}`, x: m + 10, y: 6.5 }] });
+    }
+    return pdf(pages);
+  }
+  if (how === 'home') {
+    const f = Math.min((w - 10) / w, (h - 10) / h);
+    return pdf([{ w, h, images: [{ jpeg: await jpeg(full), px: full.width, py: full.height, x: w * (1 - f) / 2, y: h * (1 - f) / 2, w: w * f, h: h * f }] }]);
+  }
+  // Bleed: a slightly stretched copy underneath carries each edge's own colour past the trim.
+  const b = 3, c = pics.canvas((w + 2 * b) * k, (h + 2 * b) * k), g = c.getContext('2d');
+  g.drawImage(full, 0, 0, c.width, c.height); g.drawImage(full, b * k, b * k, w * k, h * k);
+  return pdf([{ w: w + 2 * b, h: h + 2 * b, images: [{ jpeg: await jpeg(c), px: c.width, py: c.height, x: 0, y: 0, w: w + 2 * b, h: h + 2 * b }] }]);
+}
+async function busy(b, fn) { const t = b.textContent; b.disabled = true; b.textContent = 'Making it…'; await new Promise((r) => setTimeout(r, 40)); try { await fn(); } catch (e) { console.error(e); $('printNote').textContent = `That didn’t work: ${e.message}. Try a smaller size.`; } finally { b.disabled = false; b.textContent = t; } }
+$('printForm').onsubmit = (e) => { e.preventDefault(); busy($('makePdf'), async () => download(await makePdf(), `${file()}-${choice().size}-${choice().how}.pdf`)); };
+$('makePng').onclick = () => busy($('makePng'), async () => { const { size } = choice(); download(await toBlob(renderToCanvas(sign, layers(), SIZES[size][0] * DPI[size] / 25.4), 'image/png'), `${file()}-${size}.png`); });
+
+// ---- Start
+$('undo').onclick = () => { commit(); step(undo, redo); }; $('redo').onclick = () => { commit(); step(redo, undo); };
+addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.target.matches('textarea, input:not([type=range]):not([type=checkbox])') || document.querySelector('dialog[open]')) return;
+  const k = e.key.toLowerCase(); if (k === 'z' || k === 'y') { e.preventDefault(); (k === 'y' || e.shiftKey ? $('redo') : $('undo')).click(); }
+});
+new ResizeObserver(draw).observe(stage);
+addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) save(); });
+
+await Promise.allSettled(FONTS.map(([f, , w]) => document.fonts.load(`${w} 40px "${f}"`)));
+buildPanel();
+navigator.storage?.persist?.();
+try {
+  const lastId = localStorage.getItem('pub-sign:last'), rec = (lastId && await store.getSign(lastId)) || (await store.listSigns())[0];
+  if (rec) await openSign(rec); else await startNew();
+  await adoptOldPictures();
+} catch (e) { console.error(e); id = store.uid(); begin(); $('status').textContent = `Can’t save here: ${e.message}`; }

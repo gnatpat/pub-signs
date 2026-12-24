@@ -1,0 +1,12 @@
+# Deployment config for npd — https://github.com/gnatpat/npd
+
+[app]
+name = "pub-signs"
+type = "static"
+
+# No build steps: plain files. Signs are kept in the browser (IndexedDB).
+[build]
+output = "static"
+
+[nginx]
+path = "/pub-signs/"

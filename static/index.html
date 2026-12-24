@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pub sign maker</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🍺</text></svg>">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<header>
+  <h1>Pub sign maker</h1>
+  <span id="status" role="status"></span>
+  <button id="undo">Undo</button>
+  <button id="redo">Redo</button>
+  <button id="openVersions">Versions</button>
+  <button id="openSigns">My signs</button>
+  <button id="openPrint" class="main">Print</button>
+</header>
+<main>
+  <section id="wall" aria-label="Sign">
+    <div id="stage">
+      <canvas id="sign" aria-label="Your pub sign"></canvas>
+      <div id="empty">
+        <button id="choose" class="main">Choose a picture</button>
+        <p>Or drop or paste one here. Good hunting: <a href="https://commons.wikimedia.org/" target="_blank" rel="noopener">Wikimedia Commons</a>, <a href="https://www.biodiversitylibrary.org/" target="_blank" rel="noopener">Biodiversity Heritage Library</a>, <a href="https://www.oldbookillustrations.com/" target="_blank" rel="noopener">Old Book Illustrations</a>.</p>
+      </div>
+    </div>
+    <div id="tools" role="toolbar" aria-label="Tools">
+      <button data-tool="move">Move</button>
+      <button data-tool="out">Break out</button>
+      <button data-tool="in">Tuck back in</button>
+      <button data-tool="spot">Clear background</button>
+      <button data-tool="rub">Rub out</button>
+      <button data-tool="fix">Restore</button>
+      <label id="brushRow">Brush <input id="brush" type="range" min="8" max="220" value="70"></label>
+      <label id="skipRow">Skip background <input id="skip" type="range" min="0" max="140"></label>
+      <span id="zoom"><button id="zoomOut" aria-label="Zoom out">−</button><button id="zoomFit" title="Show the whole sign">100%</button><button id="zoomIn" aria-label="Zoom in">+</button></span>
+    </div>
+    <p id="hint"></p>
+  </section>
+  <aside id="panel" aria-label="Settings"></aside>
+</main>
+<div id="cursor" hidden></div>
+<input id="file" type="file" accept="image/*" multiple hidden>
+<datalist id="paints">
+  <option value="#0b0c12"><option value="#14201b"><option value="#39401f"><option value="#0f3b2e"><option value="#3d0f16"><option value="#a31f1c"><option value="#1d4590"><option value="#0e1c4d"><option value="#553019"><option value="#d9b45f"><option value="#e8c87a"><option value="#fbf3df">
+</datalist>
+
+<dialog id="library" aria-labelledby="libraryT">
+  <div class="dhead"><h2 id="libraryT">Pictures</h2><form method="dialog"><button>Close</button></form></div>
+  <div class="buttons"><button id="addPicture" class="main">Add pictures</button></div>
+  <p class="note" id="libraryNote" role="status"></p>
+  <section id="myPictures"><h3>Yours</h3><div class="cards" id="myCards"></div></section>
+  <h3>Examples</h3><div class="cards" id="exampleCards"></div>
+</dialog>
+<dialog id="signs" aria-labelledby="signsT">
+  <div class="dhead"><h2 id="signsT">My signs</h2><form method="dialog"><button>Close</button></form></div>
+  <div class="buttons"><button id="newSign" class="main">New sign</button><button id="copySign">Duplicate this one</button></div>
+  <div class="cards" id="signCards"></div>
+</dialog>
+<dialog id="versions" aria-labelledby="versionsT">
+  <div class="dhead"><h2 id="versionsT">Versions of this sign</h2><form method="dialog"><button>Close</button></form></div>
+  <form id="versionForm"><input id="versionLabel" aria-label="Version name" placeholder="Name this version (optional)" maxlength="60"><button class="main">Save version</button></form>
+  <div class="cards" id="versionCards"></div>
+</dialog>
+<dialog id="print" aria-labelledby="printT">
+  <div class="dhead"><h2 id="printT">Print</h2><form method="dialog"><button>Close</button></form></div>
+  <form id="printForm">
+    <fieldset><legend>Sign size</legend>
+      <label><input type="radio" name="size" value="A4"> A4 (21 × 30 cm)</label>
+      <label><input type="radio" name="size" value="A3" checked> A3 (30 × 42 cm)</label>
+      <label><input type="radio" name="size" value="A2"> A2 (42 × 59 cm)</label>
+      <label><input type="radio" name="size" value="A1"> A1 (59 × 84 cm)</label>
+    </fieldset>
+    <fieldset><legend>Printed by</legend>
+      <label><input type="radio" name="how" value="shop" checked> Print shop: one page, with 3 mm bleed to trim off</label>
+      <label><input type="radio" name="how" value="home"> My printer: one page, with a white margin</label>
+      <label><input type="radio" name="how" value="tiles"> My printer: A4 sheets to tape together</label>
+    </fieldset>
+    <p class="note" id="printNote"></p>
+    <div class="buttons"><button class="main" id="makePdf">Download PDF</button><button type="button" id="makePng">Download PNG</button></div>
+  </form>
+</dialog>
+</body>
+</html>

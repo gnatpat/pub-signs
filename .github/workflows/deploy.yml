@@ -1,0 +1,21 @@
+# Tests every push; redeploys pub-signs on natpat.net after a push to the
+# default branch, only if the tests passed. See "Deploy on push" in
+# https://github.com/gnatpat/npd
+name: deploy
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm test
+  deploy:
+    needs: test
+    uses: gnatpat/npd/.github/workflows/deploy.yml@main
+    with:
+      app: pub-signs
+      server: nathan@natpat.net
+      host_key: natpat.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICceDEju5ZpJJptHYCPzzBsTWmb9UczxmBqGpQfQMHL8
+    secrets: inherit
