@@ -3,6 +3,7 @@ import * as pics from './image.js';
 import { render, renderToCanvas, frameBox, settle } from './render.js';
 import { SIZES, DPI, tile, pdf } from './print.js';
 import * as store from './store.js';
+import { shuffle } from './shuffle.js';
 import { packSign, unpackSign } from './signfile.js';
 import { EXAMPLES } from './examples.js';
 
@@ -12,18 +13,18 @@ const view = $('sign'), stage = $('stage');
 
 // ---- State. Mask canvases are never changed after a stroke ends, so undo can hold references to them.
 let id = null, sign = newSign();
-let src = null, srcBlob = null;
+let src = null, srcBlob = null, back = null, backBlob = null; // the picture, and the backdrop behind it
 let erase = null, out = null, keep = null, cover = null; // painted masks: rubbed out, breaking out, not background, covered up
 let done = null, art = null, keyed = null, free = null, outArt = null, edgeIn = null, edgeOut = null, full = null, marks = null; // built from the above
 let zoomBy = 1, pan = { x: 0, y: 0 }, fitW = 1; // the view: magnification, canvas offset in CSS px, sign width at 1×
 let tool = 'move', boxes = {}, undo = [], redo = [], last;
 
 const ruler = pics.canvas(1, 1).getContext('2d'); // for measuring words
-const snap = () => (settle(ruler, sign), { json: JSON.stringify(sign), src, srcBlob, erase, out, keep, cover });
-function restore(s) { sign = merge(newSign(), JSON.parse(s.json)); ({ src, srcBlob, erase, out, keep, cover } = s); rebuild(); sync(); }
+const snap = () => (settle(ruler, sign), { json: JSON.stringify(sign), src, srcBlob, back, backBlob, erase, out, keep, cover });
+function restore(s) { sign = merge(newSign(), JSON.parse(s.json)); ({ src, srcBlob, back, backBlob, erase, out, keep, cover } = s); rebuild(); sync(); }
 function commit() {
   const now = snap();
-  if (last && now.json === last.json && now.src === last.src && ['erase', 'out', 'keep', 'cover'].every((k) => now[k] === last[k])) return;
+  if (last && now.json === last.json && now.src === last.src && ['back', 'erase', 'out', 'keep', 'cover'].every((k) => now[k] === last[k])) return;
   if (last) undo.push(last);
   if (undo.length > 40) undo.shift();
   redo = []; last = now; historyButtons(); saveSoon();
@@ -53,7 +54,7 @@ function rebuild() {
 }
 let rebuildTimer, filled = null;
 const rebuildSoon = () => { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(rebuild, 90); };
-const layers = () => (art ? { art, free, out: outArt, edgeIn, edgeOut, picW: src.width, size: [art.width, art.height] } : null);
+const layers = () => (art ? { backdrop: back, art, free, out: outArt, edgeIn, edgeOut, picW: src.width, size: [art.width, art.height] } : { backdrop: back });
 
 let queued = false;
 function draw() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; paint(); }); } }
@@ -84,9 +85,9 @@ const toBlob = (c, type, q) => new Promise((ok, no) => c.toBlob((b) => (b ? ok(b
 async function maskBlob(c) { if (!c) return null; if (!maskBlobs.has(c)) maskBlobs.set(c, await toBlob(c, 'image/png')); return maskBlobs.get(c); }
 const title = (s = sign) => s.words.name.text.replace(/\s+/g, ' ').trim() || 'Unnamed sign';
 async function pack() {
-  const s = JSON.parse(JSON.stringify(sign)), masks = { erase, out, keep, cover }, picture = srcBlob;
+  const s = JSON.parse(JSON.stringify(sign)), masks = { erase, out, keep, cover }, picture = srcBlob, backdrop = backBlob;
   const thumb = await toBlob(renderToCanvas(s, layers(), 300, '#fff'), 'image/jpeg', 0.85);
-  return { thumb, data: { sign: s, picture, erase: await maskBlob(masks.erase), out: await maskBlob(masks.out), keep: await maskBlob(masks.keep), cover: await maskBlob(masks.cover) } };
+  return { thumb, data: { sign: s, picture, backdrop, erase: await maskBlob(masks.erase), out: await maskBlob(masks.out), keep: await maskBlob(masks.keep), cover: await maskBlob(masks.cover) } };
 }
 function saveSoon() { $('status').textContent = 'Saving…'; clearTimeout(saveTimer); saveTimer = setTimeout(save, 500); }
 function save() {
@@ -104,13 +105,13 @@ async function flush() { if (saveTimer) await save(); else await saving; }
 
 async function maskCanvas(blob) { if (!blob) return null; const c = await pics.loadPicture(blob); maskBlobs.set(c, blob); return c; }
 async function load(data) {
-  const [picture, e, o, k, c] = await Promise.all([data.picture ? pics.loadPicture(data.picture) : null, maskCanvas(data.erase), maskCanvas(data.out), maskCanvas(data.keep), maskCanvas(data.cover)]);
-  sign = merge(newSign(), data.sign); src = picture; srcBlob = data.picture; erase = e; out = o; keep = k; cover = c;
+  const [picture, e, o, k, c, b] = await Promise.all([data.picture ? pics.loadPicture(data.picture) : null, maskCanvas(data.erase), maskCanvas(data.out), maskCanvas(data.keep), maskCanvas(data.cover), data.backdrop ? pics.loadPicture(data.backdrop) : null]);
+  sign = merge(newSign(), data.sign); src = picture; srcBlob = data.picture; back = b; backBlob = data.backdrop || null; erase = e; out = o; keep = k; cover = c;
   if (o && data.sign.pic.skip === undefined) sign.pic.skip = 0; // painted before backgrounds could be skipped
 }
 function begin() { undo = []; redo = []; last = snap(); historyButtons(); setZoom(1); setTool(resting()); rebuild(); sync(); }
 async function openSign(rec) { await flush(); await load(rec.data); id = rec.id; localStorage.setItem('pub-sign:last', id); begin(); $('status').textContent = 'Saved in this browser'; }
-async function startNew() { await flush(); id = store.uid(); sign = newSign(); src = srcBlob = erase = out = keep = cover = null; begin(); await save(); }
+async function startNew() { await flush(); id = store.uid(); sign = newSign(); src = srcBlob = back = backBlob = erase = out = keep = cover = null; begin(); await save(); }
 
 // ---- Pictures
 /** Put a file in the library (once, however often it is added). Returns its record and pixels. */
@@ -132,25 +133,39 @@ async function takeFiles(files) {
   const shared = files.find((f) => f.name.endsWith('.pubsign'));
   if (shared) return openFile(shared);
   if (!files.length) return;
+  const use = choosing === 'backdrop' ? useBackdrop : usePicture;
   const failed = []; let one;
   for (const f of files) { try { one = await addPicture(f); } catch (e) { console.error(e); failed.push(f.name); } }
-  if (files.length === 1 && one) { usePicture(one.c, one.rec.blob); $('library').close(); } else await showLibrary();
+  if (files.length === 1 && one) { use(one.c, one.rec.blob); $('library').close(); } else await showLibrary(choosing);
   if (failed.length) { const m = `Could not add ${failed.join(', ')}. Try a JPG or PNG.`; hint(m); $('libraryNote').textContent = m; }
 }
 function usePicture(c, blob) {
   src = c; srcBlob = blob; erase = out = keep = cover = null; Object.assign(sign.pic, { rot: 0, flip: false, spots: [] });
   fit('fill'); rebuild(); commit(); sync(); setTool('move');
 }
-async function pick(load) {
-  try { const blob = await load(); usePicture(await pics.loadPicture(blob), blob); $('library').close(); } catch (e) { console.error(e); $('libraryNote').textContent = 'That picture could not be opened.'; }
+function useBackdrop(c, blob) {
+  const b = frameBox(sign), first = !back; back = c; backBlob = blob;
+  Object.assign(sign.backdrop, { x: b.x + b.w / 2, y: b.y + b.h / 2, w: c.width * Math.max(b.w / c.width, b.h / c.height), rot: 0, flip: false });
+  // Behind a picture that still has its own background, a backdrop would be hidden.
+  const clear = first && src && !sign.pic.paper;
+  if (clear) { sign.pic.paper = sign.pic.skip || 45; rebuild(); }
+  draw(); commit(); sync(); setTool('back');
+  if (clear) hint('I’ve cleared your picture’s background so the backdrop shows. Adjust that with Remove paper. Drag to move the backdrop.');
 }
-async function showLibrary() {
+async function pick(load) {
+  const use = choosing === 'backdrop' ? useBackdrop : usePicture;
+  try { const blob = await load(); use(await pics.loadPicture(blob), blob); $('library').close(); } catch (e) { console.error(e); $('libraryNote').textContent = 'That picture could not be opened.'; }
+}
+let choosing = 'picture'; // what the library is open for: picture or backdrop
+$('library').addEventListener('close', () => { choosing = 'picture'; });
+async function showLibrary(what = 'picture') {
+  choosing = what; $('libraryT').textContent = what === 'backdrop' ? 'Choose a backdrop' : 'Pictures';
   $('libraryNote').textContent = '';
   const card = (img, name, small, load, ...more) => {
     const b = el('button', { type: 'button', className: 'pic', onclick: () => pick(load) }, img, el('strong', { textContent: name }));
     return el('div', { className: 'card' }, b, ...(small ? [el('small', { textContent: small })] : []), ...more);
   };
-  const mine = (await store.listPictures()).map((r) => card(thumb(r.thumb), r.name, '', async () => r.blob, deleter(async () => { await store.deletePicture(r.id); showLibrary(); })));
+  const mine = (await store.listPictures()).map((r) => card(thumb(r.thumb), r.name, '', async () => r.blob, deleter(async () => { await store.deletePicture(r.id); showLibrary(choosing); })));
   const examples = EXAMPLES.map(([f, name, by]) => card(el('img', { src: `examples/${f}-small.jpg`, alt: '' }), name, by, async () => { const r = await fetch(`examples/${f}.jpg`); if (!r.ok) throw new Error(r.status); return r.blob(); }));
   $('myPictures').hidden = !mine.length;
   $('myCards').replaceChildren(...mine); $('exampleCards').replaceChildren(...examples);
@@ -167,7 +182,7 @@ function fit(how) {
   const b = frameBox(sign), f = how === 'fill' ? Math.max : Math.min;
   Object.assign(sign.pic, { x: b.x + b.w / 2, y: b.y + b.h / 2, w: src.width * f(b.w / src.width, b.h / src.height) });
 }
-$('choose').onclick = showLibrary; $('addPicture').onclick = () => $('file').click();
+$('choose').onclick = () => showLibrary(); $('addPicture').onclick = () => $('file').click();
 $('file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; takeFiles(f); };
 addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => { e.preventDefault(); takeFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/') || f.name.endsWith('.pubsign'))); });
@@ -175,6 +190,7 @@ addEventListener('paste', (e) => { const f = [...e.clipboardData.files].filter((
 
 // ---- Tools
 const HINTS = {
+  back: 'Drag to move the backdrop. Scroll or pinch to resize it.',
   lock: 'Locked: nothing on the sign will move. Scroll to zoom in, then drag to look around.',
   move: 'Drag the picture or the words. Scroll or pinch to resize the picture.',
   out: 'Paint over the parts that should burst out of the frame. Scroll to zoom, hold space and drag to look around.',
@@ -188,14 +204,17 @@ const HINTS = {
 function hint(t) { $('hint').textContent = t; }
 /** The tool to come back to: Lock stays on until Move is chosen. */
 const resting = () => (localStorage.getItem('pub-sign:locked') ? 'lock' : 'move');
+/** Tools that drag things about, and the picture they act on. */
+const moving = () => tool === 'move' || tool === 'back';
+const movable = () => (tool === 'back' ? back && sign.backdrop : src && sign.pic);
 function setTool(t) {
   tool = t; document.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === t));
-  $('brushRow').hidden = ['lock', 'move', 'spot'].includes(t); $('skipRow').hidden = !['out', 'in', 'spot', 'keep'].includes(t); $('cursor').hidden = true; view.classList.toggle('brush', !['lock', 'move', 'spot'].includes(t)); view.style.cursor = { spot: 'crosshair', lock: 'grab' }[t] || ''; hint(HINTS[t]); draw();
+  $('brushRow').hidden = ['lock', 'move', 'back', 'spot'].includes(t); $('skipRow').hidden = !['out', 'in', 'spot', 'keep'].includes(t); $('cursor').hidden = true; view.classList.toggle('brush', !['lock', 'move', 'back', 'spot'].includes(t)); view.style.cursor = { spot: 'crosshair', lock: 'grab' }[t] || ''; hint(HINTS[t]); draw();
 }
 document.querySelectorAll('[data-tool]').forEach((b) => { b.onclick = () => {
     const t = b.dataset.tool;
     if (t === 'lock') localStorage.setItem('pub-sign:locked', '1'); else if (t === 'move') localStorage.removeItem('pub-sign:locked');
-    if (src || t === 'move' || t === 'lock') setTool(t); else hint('Choose a picture first.');
+    if (src || ['move', 'lock', 'back'].includes(t)) setTool(t); else hint('Choose a picture first.');
   }; });
 
 const at = (e) => { const r = view.getBoundingClientRect(); const k = W / (fitW * zoomBy); return { x: (e.clientX - r.left - pan.x) * k, y: (e.clientY - r.top - pan.y) * k }; };
@@ -226,7 +245,7 @@ function dab(mask, a, b, add) {
 }
 const adds = () => ['out', 'rub', 'keep', 'cover'].includes(tool);
 const hit = (p) => ['extra', 'name', 'top'].find((k) => { const b = boxes[k]; return b && p.x > b.x && p.x < b.x + b.w && p.y > b.y && p.y < b.y + b.h; });
-function zoom(f, p) { const c = sign.pic, w = Math.min(6000, Math.max(40, c.w * f)), r = w / c.w; c.x = p.x + (c.x - p.x) * r; c.y = p.y + (c.y - p.y) * r; c.w = w; }
+function zoom(f, p) { const c = movable(), w = Math.min(6000, Math.max(40, c.w * f)), r = w / c.w; c.x = p.x + (c.x - p.x) * r; c.y = p.y + (c.y - p.y) * r; c.w = w; }
 
 /** Clear a clicked patch of background from the broken-out parts. */
 function addSpot(p) {
@@ -252,10 +271,10 @@ view.onpointerdown = (e) => {
   if (e.button) return;
   view.setPointerCapture(e.pointerId); const p = at(e); ptrs.set(e.pointerId, p); touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   // A second finger means "zoom the view", so drop the stroke the first finger started.
-  if (tool !== 'move' && ptrs.size === 2) { if (drag && drag.mask) { ({ out, erase, keep, cover } = drag.before); sign.pic.escape = drag.before.escape; buildArt(); draw(); } drag = { pinch: true }; return; }
+  if (!moving() && ptrs.size === 2) { if (drag && drag.mask) { ({ out, erase, keep, cover } = drag.before); sign.pic.escape = drag.before.escape; buildArt(); draw(); } drag = { pinch: true }; return; }
   if (tool === 'lock') { drag = { look: { x: e.clientX - pan.x, y: e.clientY - pan.y } }; return; }
   if (tool === 'spot') { if (src) drag = { spot: p }; return; }
-  if (tool === 'move') { if (ptrs.size === 1) { const k = hit(p); drag = { obj: k ? sign.words[k] : src ? sign.pic : null, words: !!k, p }; if (drag.obj) Object.assign(drag, { ox: drag.obj.x, oy: drag.obj.y }); } return; }
+  if (moving()) { if (ptrs.size === 1) { const k = tool === 'move' && hit(p); drag = { obj: k ? sign.words[k] : movable(), words: !!k, p }; if (drag.obj) Object.assign(drag, { ox: drag.obj.x, oy: drag.obj.y }); } return; }
   if (!src || drag) return;
   clearTimeout(finishTimer);
   const before = { out, erase, keep, cover, escape: sign.pic.escape }, fresh = (m) => (m ? pics.clone(m) : pics.newMask(src)); let mask;
@@ -278,10 +297,10 @@ view.onpointermove = (e) => {
   if (drag && drag.look) { pan = { x: e.clientX - drag.look.x, y: e.clientY - drag.look.y }; draw(); return; }
   if (tool === 'spot' || tool === 'lock' || spaceDown) return;
   const p = at(e);
-  if (tool !== 'move') { const d = $('brush').value * fitW / W, c = $('cursor'); c.hidden = false; Object.assign(c.style, { left: `${e.clientX}px`, top: `${e.clientY}px`, width: `${d}px`, height: `${d}px` }); }
-  else if (!drag) view.style.cursor = hit(p) || src ? 'move' : 'default';
+  if (!moving()) { const d = $('brush').value * fitW / W, c = $('cursor'); c.hidden = false; Object.assign(c.style, { left: `${e.clientX}px`, top: `${e.clientY}px`, width: `${d}px`, height: `${d}px` }); }
+  else if (!drag) view.style.cursor = movable() || (tool === 'move' && hit(p)) ? 'move' : 'default';
   if (!ptrs.has(e.pointerId)) return;
-  if (tool === 'move' && ptrs.size === 2 && src) {
+  if (moving() && ptrs.size === 2 && movable()) {
     const [a, b] = [...ptrs.values()], before = Math.hypot(a.x - b.x, a.y - b.y), mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     ptrs.set(e.pointerId, p); const [c, d] = [...ptrs.values()];
     if (before > 5) zoom(Math.hypot(c.x - d.x, c.y - d.y) / before, mid);
@@ -304,8 +323,8 @@ view.onpointerup = view.onpointercancel = (e) => {
 view.onpointerleave = () => { $('cursor').hidden = true; };
 let wheelTimer;
 view.addEventListener('wheel', (e) => {
-  if (tool !== 'move' || e.ctrlKey) { e.preventDefault(); setZoom(zoomBy * Math.exp(-e.deltaY * (e.ctrlKey ? 0.006 : 0.002)), { x: e.clientX, y: e.clientY }); return; }
-  if (!src) return; e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0012), at(e)); draw(); clearTimeout(wheelTimer); wheelTimer = setTimeout(() => { commit(); sync(); }, 300); }, { passive: false });
+  if (!moving() || e.ctrlKey) { e.preventDefault(); setZoom(zoomBy * Math.exp(-e.deltaY * (e.ctrlKey ? 0.006 : 0.002)), { x: e.clientX, y: e.clientY }); return; }
+  if (!movable()) return; e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0012), at(e)); draw(); clearTimeout(wheelTimer); wheelTimer = setTimeout(() => { commit(); sync(); }, 300); }, { passive: false });
 
 // ---- Settings panel
 const get = (path) => path.split('.').reduce((o, k) => o[k], sign);
@@ -336,7 +355,7 @@ $('skip').onchange = commit;
 syncs.push(() => { $('skip').value = sign.pic.skip; });
 const shows = [];
 function visibility() { shows.forEach(([r, w]) => { r.hidden = !w(sign); }); }
-syncs.push(visibility);
+syncs.push(visibility, () => { document.querySelector('[data-tool=back]').hidden = !back; if (tool === 'back' && !back) setTool(resting()); });
 const section = (name, open, ...kids) => { const d = el('details', { open }, el('summary', { textContent: name }), el('div', {}, ...kids)); $('panel').append(d); };
 const btn = (t, fn) => el('button', { type: 'button', textContent: t, onclick: fn });
 const range = (l, p, min, max, o) => control(l, 'range', p, { min, max, ...o });
@@ -349,7 +368,12 @@ function buildPanel() {
     const sample = applyStyle(newSign(), k); sample.words.top.text = 'Brewery'; sample.words.name.text = 'The Pub';
     styles.append(el('button', { type: 'button', onclick: () => { sign = applyStyle(sign, k); draw(); commit(); sync(); } }, renderToCanvas(sample, null, 150), k));
   }
-  section('Style', true, el('p', { className: 'note', textContent: 'Changes the colours and layout. Your words and picture stay.' }), styles);
+  section('Style', true, el('p', { className: 'note', textContent: 'Changes the colours and layout. Your words and picture stay.' }), styles,
+    el('h3', { textContent: 'Randomise' }), el('p', { className: 'note', textContent: 'Keep pressing until something looks right. Undo steps back.' }),
+    el('div', { className: 'buttons' }, ...[['Everything', ['colours', 'shapes', 'lettering']], ['Colours', ['colours']], ['Shapes', ['shapes']], ['Lettering', ['lettering']]].map(([name, what]) => {
+      const b = btn(name, () => { const before = sign.pic.cutC; sign = shuffle(sign, what); if (before !== sign.pic.cutC) buildArt(); draw(); commit(); sync(); });
+      if (what.length > 1) b.className = 'main'; b.dataset.shuffle = what.length > 1 ? 'all' : what[0]; return b;
+    })));
 
   const wordy = (k, label, rows) => {
     const p = `words.${k}`, any = (s) => s.words[k].text.trim(), outlined = (s) => any(s) && s.words[k].outlineW > 0, shaded = (s) => any(s) && s.words[k].shadow !== 'none';
@@ -367,7 +391,7 @@ function buildPanel() {
 
   const pic = (s) => !!src;
   section('Picture', true,
-    el('div', { className: 'buttons' }, btn('Choose picture', showLibrary), btn('Fill frame', act(() => fit('fill'))), btn('Fit inside', act(() => fit('fit'))), btn('Flip', act(() => { sign.pic.flip = !sign.pic.flip; }))),
+    el('div', { className: 'buttons' }, btn('Choose picture', () => showLibrary()), btn('Fill frame', act(() => fit('fill'))), btn('Fit inside', act(() => fit('fit'))), btn('Flip', act(() => { sign.pic.flip = !sign.pic.flip; }))),
     range('Size', 'pic.w', 40, 3000, { when: pic }), range('Tilt', 'pic.rot', -180, 180, { when: pic }),
     range('Remove paper', 'pic.paper', 0, 160, { on: 'process' }),
     control('Only from the edges inwards', 'checkbox', 'pic.edgesOnly', { on: 'process', when: (s) => s.pic.paper > 0 }),
@@ -380,6 +404,12 @@ function buildPanel() {
     range('Smooth edges', 'pic.smooth', 0, 12, { step: 0.5, on: 'art', when: (s) => s.pic.cutW > 0 || (s.pic.skip > 0 && s.pic.escape !== 'none') }),
     control('Break out', 'select', 'pic.escape', { on: 'art', options: [['none', 'Keep inside frame'], ['paint', 'Only painted parts'], ['all', 'Whole picture']] }));
 
+  const behind = () => !!back, backAct = (fn) => () => { fn(); draw(); commit(); sync(); };
+  const extras = el('div', { className: 'buttons' }, btn('Flip', backAct(() => { sign.backdrop.flip = !sign.backdrop.flip; })), btn('Remove backdrop', backAct(() => { back = backBlob = null; })));
+  shows.push([extras, behind]);
+  section('Backdrop', true, el('p', { className: 'note', textContent: 'A second picture behind the first, such as a landscape or a sky.' }),
+    el('div', { className: 'buttons' }, btn('Choose backdrop', () => showLibrary('backdrop'))), extras,
+    range('Size', 'backdrop.w', 40, 3000, { when: behind }), range('Tilt', 'backdrop.rot', -180, 180, { when: behind }));
   section('Frame', false,
     control('Shape', 'select', 'frame.shape', { options: [['rect', 'Rectangle'], ['arch', 'Arch'], ['circle', 'Circle'], ['oval', 'Oval']] }),
     range('Top', 'frame.top', 0, 700), range('Bottom', 'frame.bottom', 700, H), range('Sides', 'frame.side', 0, 350),
@@ -418,6 +448,7 @@ async function openFile(file) {
     await flush(); await load(data);
     id = store.uid(); begin(); await save();
     if (data.picture) await addPicture(data.picture, title());
+    if (data.backdrop) await addPicture(data.backdrop, `${title()} backdrop`);
     $('signs').close(); hint(`Opened “${title()}” as a new sign.`);
   } catch (e) { console.error(e); const m = e.message || 'That sign could not be opened.'; $('signsNote').textContent = m; hint(m); }
 }

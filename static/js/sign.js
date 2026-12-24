@@ -21,6 +21,7 @@ export function newSign() {
     line: { on: false, w: 4, inset: 18, color: '#d9b45f' },
     band: { on: false, h: 170, color: '#a31f1c' },
     frame: { shape: 'rect', top: 200, bottom: 1140, side: 85, w: 6, color: '#b3261e', fill: 'gradient', c1: '#5f9fd0', c2: '#e9efe2' },
+    backdrop: { x: 500, y: 670, w: 830, rot: 0, flip: false }, // an optional second picture behind the first
     pic: { x: 500, y: 670, w: 800, rot: 0, flip: false, paper: 0, edgesOnly: true, flat: 0, sat: 100, contrast: 100,
       recolor: false, dark: '#1b1512', mid: '#a8642f', light: '#f3dfae', cutW: 0, cutC: '#fff8e6', cutIn: false, smooth: 4, escape: 'paint',
       // Background left out of the broken-out parts: strength, and spots clicked by hand (0–1 across the picture).
@@ -33,6 +34,7 @@ export function newSign() {
   };
 }
 
+/** base with patch laid over it, however deep. Neither is changed. */
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
 export function merge(base, patch) {
   const out = { ...base };
@@ -79,5 +81,5 @@ export function applyStyle(sign, key) {
   for (const k of ['top', 'name', 'extra']) s.words[k].text = sign.words[k].text;
   Object.assign(s.words.extra, { back: sign.words.extra.back, place: sign.words.extra.place });
   if (s.words.extra.back !== 'none' && s.words.extra.place === 'free') Object.assign(s.words.extra, { x: sign.words.extra.x, y: sign.words.extra.y });
-  return { ...s, pic: sign.pic };
+  return { ...s, pic: sign.pic, backdrop: sign.backdrop };
 }

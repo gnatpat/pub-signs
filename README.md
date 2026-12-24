@@ -11,6 +11,7 @@ Signs live in IndexedDB, so they belong to one browser *and* one address:
 `localhost:8000` and `127.0.0.1:8000` have separate collections.
 
 - `static/js/sign.js` – the sign's data model, fonts and starter styles
+- `static/js/shuffle.js` – the Randomise buttons: colour sets and what may vary
 - `static/js/render.js` – draws a sign at any size (1000 units wide)
 - `static/js/image.js` – paper knock-out, flat colours, recolouring, cut-outs
 - `static/js/print.js` – paper sizes, sheet tiling, PDF writer

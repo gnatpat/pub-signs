@@ -142,7 +142,7 @@ export function drawArt(g, p, art, { picW, size: [w, h] }) {
   g.imageSmoothingQuality = 'high'; g.drawImage(art, -w / 2, -h / 2, w, h); g.restore();
 }
 
-/** Draw the sign into a W×H space already set up on g. layers: {art, free: art without its background, out: the painted parts of free, edgeIn / edgeOut: outlines behind art and behind what breaks out, picW, size}. Returns the words' boxes. */
+/** Draw the sign into a W×H space already set up on g. layers: {art, free: art without its background, out: the painted parts of free, edgeIn / edgeOut: outlines behind art and behind what breaks out, picW, size, backdrop: the picture behind}. Returns the words' boxes. */
 export function render(g, s, layers, opts = {}) {
   const b = s.board, box = frameBox(s), art = layers && layers.art;
   g.save(); boardPath(g, b.shape, 0); g.clip();
@@ -150,6 +150,8 @@ export function render(g, s, layers, opts = {}) {
   if (s.band.on) { g.fillStyle = s.band.color; g.fillRect(0, 0, W, s.band.h); }
   g.save(); framePath(g, s.frame.shape, box); g.clip();
   backdrop(g, s.frame, box);
+  const back = layers && layers.backdrop;
+  if (back) drawArt(g, s.backdrop, back, { picW: back.width, size: [back.width, back.height] });
   if (art && layers.edgeIn) drawArt(g, s.pic, layers.edgeIn, layers);
   if (art) drawArt(g, s.pic, art, layers);
   g.restore();

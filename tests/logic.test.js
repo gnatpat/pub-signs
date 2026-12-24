@@ -24,6 +24,30 @@ test('other files and cut-off sign files are refused', async () => {
   await assert.rejects(unpackSign(whole.slice(0, whole.size - 2)), /damaged/);
 });
 
+import { shuffle, contrast } from '../static/js/shuffle.js';
+
+test('randomising keeps the words, picture and frame position, and stays readable', () => {
+  let seed = 7; const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const start = newSign(); start.words.extra.text = 'The'; start.words.extra.back = 'panel'; start.pic.x = 123; start.pic.spots = [[0.1, 0.2]]; start.backdrop.x = 77;
+  const original = JSON.stringify(start), files = FONTS.map(([id]) => id), looks = new Set(); let s = start;
+  for (let i = 0; i < 500; i++) {
+    s = shuffle(s, [['colours', 'shapes', 'lettering'], ['colours'], ['shapes'], ['lettering']][i % 4], random);
+    assert.deepEqual(s.pic, start.pic); assert.deepEqual(s.backdrop, start.backdrop);
+    for (const k of ['top', 'bottom', 'side']) assert.equal(s.frame[k], start.frame[k]);
+    for (const k of ['top', 'name', 'extra']) { assert.equal(s.words[k].text, start.words[k].text); assert.equal(s.words[k].x, start.words[k].x); assert.ok(files.includes(s.words[k].font)); }
+    assert.equal(s.words.extra.back, 'panel');
+    assert.ok(contrast(s.words.name.color, s.board.color) >= 3.5); assert.ok(contrast(s.words.top.color, s.band.on ? s.band.color : s.board.color) >= 3.5);
+    assert.ok(s.words.top.y < s.frame.top && s.words.name.y > s.frame.bottom);
+    looks.add(JSON.stringify(s));
+  }
+  assert.equal(looks.size, 500); assert.equal(JSON.stringify(start), original);
+});
+test('randomising one thing leaves the others alone', () => {
+  const s = newSign(), l = shuffle(s, ['lettering']), c = shuffle(s, ['colours']);
+  assert.deepEqual(l.board, s.board); assert.deepEqual(l.frame, s.frame); assert.notEqual(l.words.name.font, s.words.name.font);
+  assert.equal(c.frame.shape, s.frame.shape); assert.equal(c.words.name.font, s.words.name.font); assert.notEqual(c.board.color, s.board.color);
+});
+
 // 7x7 cream paper with a black ring, cream inside.
 function ring() {
   const d = new Uint8ClampedArray(7 * 7 * 4);
@@ -102,12 +126,12 @@ test('pdf offsets point at their objects', async () => {
   assert.match(raw, /\/Count 2/);
 });
 test('styles keep the words and picture, and use bundled fonts', () => {
-  const s = newSign(); s.words.name.text = 'The Goose'; s.pic.x = 12;
+  const s = newSign(); s.words.name.text = 'The Goose'; s.pic.x = 12; s.backdrop.x = 34;
   const files = readdirSync(new URL('../static/fonts', import.meta.url));
   for (const [id, , w] of FONTS) assert.ok(files.includes(`${id}-${w}.woff2`));
   for (const k in STYLES) {
     const r = applyStyle(s, k);
-    assert.equal(r.words.name.text, 'The Goose'); assert.equal(r.pic.x, 12);
+    assert.equal(r.words.name.text, 'The Goose'); assert.equal(r.pic.x, 12); assert.equal(r.backdrop.x, 34);
     for (const t of Object.values(r.words)) assert.ok(FONTS.some(([id]) => id === t.font));
   }
 });

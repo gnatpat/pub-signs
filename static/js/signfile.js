@@ -2,7 +2,7 @@
 // Layout: 8-byte tag, 4-byte header length, JSON header {sign, blobs: [[key, type, size]…]}, then the blobs in order.
 import { newSign, merge } from './sign.js';
 
-const TAG = 'PUBSIGN1', KEYS = ['picture', 'erase', 'out', 'keep', 'cover'];
+const TAG = 'PUBSIGN1', KEYS = ['picture', 'erase', 'out', 'keep', 'cover', 'backdrop'];
 
 export function packSign(data) {
   const held = KEYS.filter((k) => data[k]);
@@ -26,7 +26,7 @@ export async function unpackSign(file) {
   if (await file.slice(0, 8).text() !== TAG) throw new Error('That isn’t a pub sign file.');
   try {
     const n = new DataView(await file.slice(8, 12).arrayBuffer()).getUint32(0), head = JSON.parse(await file.slice(12, 12 + n).text());
-    const data = { picture: null, erase: null, out: null, keep: null, cover: null }; let at = 12 + n;
+    const data = { picture: null, erase: null, out: null, keep: null, cover: null, backdrop: null }; let at = 12 + n;
     for (const [k, type, size] of head.blobs) {
       if (!KEYS.includes(k) || !(size > 0) || at + size > file.size) throw new Error('bad blob');
       data[k] = file.slice(at, at + size, type); at += size;
